@@ -1,0 +1,77 @@
+---
+# Manual rollback for the wan_interfaces playbook. Its commits are listed in
+# "show system commit" with a CHANGE#<number> comment; the operator counts the
+# entries to undo and types that number here. "rollback: N" restores the
+# configuration from N commits ago and commits it as a new entry, so the
+# history keeps a record of the rollback as well.
+
+- name: Show the commit history
+  junipernetworks.junos.junos_command:
+    commands:
+      - "show system commit"
+  register: junos_wan_rollback_history
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+
+- name: Print the commit history
+  ansible.builtin.debug:
+    msg: "{{ junos_wan_rollback_history.stdout_lines[0] | join('\n') }}"
+
+- name: Ask for the rollback ID
+  ansible.builtin.pause:
+    prompt: "Enter rollback ID (1-49; 0 or Enter aborts):"
+  register: junos_wan_rollback_answer
+
+- name: Exit when no rollback ID was given
+  ansible.builtin.meta: end_play
+  when:
+    - junos_wan_rollback_answer.user_input is not defined
+      or junos_wan_rollback_answer.user_input | trim in ['', '0']
+
+- name: Fail if the answer is not a rollback ID
+  ansible.builtin.fail:
+    msg: "'{{ rollback_id }}' is not a rollback ID between 1 and 49 on {{ inventory_hostname }}. Nothing was changed."
+  when: rollback_id is not match('^[1-9][0-9]*$') or rollback_id | int > 49
+  vars:
+    rollback_id: "{{ junos_wan_rollback_answer.user_input | trim }}"
+
+- name: Roll back the device
+  junipernetworks.junos.junos_config:
+    rollback: "{{ rollback_id | int }}"
+    comment: "CHANGE#{{ change_number }} Rollback {{ rollback_id }} requested by operator"
+  register: junos_wan_rollback_result
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+    rollback_id: "{{ junos_wan_rollback_answer.user_input | trim }}"
+
+- name: Show the commit history again
+  junipernetworks.junos.junos_command:
+    commands:
+      - "show system commit"
+  register: junos_wan_rollback_history_after
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+
+- name: Print the commit history after the rollback
+  ansible.builtin.debug:
+    msg: "{{ junos_wan_rollback_history_after.stdout_lines[0] | join('\n') }}"
+
+- name: Show the interface configuration after the rollback
+  junipernetworks.junos.junos_command:
+    commands:
+      - "show configuration interfaces {{ item }}"
+  loop: "{{ juniper_interfaces | map(attribute='name') | list }}"
+  register: junos_wan_rollback_interfaces
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+
+- name: Print the interface configuration after the rollback
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout[0] | default('(not queried)') | trim }}"
+  loop: "{{ junos_wan_rollback_interfaces.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"

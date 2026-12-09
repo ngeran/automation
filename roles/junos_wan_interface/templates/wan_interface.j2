@@ -1,0 +1,53 @@
+{% for iface in juniper_interfaces if (iface.mode | default('wan')) == 'wan' and iface.name in target_interfaces %}
+{% set d = iface.description %}
+{% set w = iface.wan %}
+{% set unit = w.unit | default(wan_defaults.unit) %}
+{% set area = w.ospf_area | default(wan_defaults.ospf_area) %}
+{% set carrier_field = (d.carrier ~ '/' ~ d.circuit_id) if (d.circuit_id is defined and d.circuit_id | string | length > 0 and d.circuit_id != '_') else d.carrier %}
+{% set desc_str = [
+  d.type,
+  d.remote_host,
+  d.remote_port,
+  d.speed,
+  d.burst,
+  carrier_field,
+  d.notes
+] | join('|') %}
+set interfaces {{ iface.name }} description "{{ desc_str }}"
+set interfaces {{ iface.name }} unit {{ unit }} family inet address {{ w.ipv4_cidr }}
+{% if w.enable_mpls_family | default(wan_defaults.enable_mpls_family) %}
+set interfaces {{ iface.name }} unit {{ unit }} family mpls
+{% endif %}
+{% if w.cos is defined %}
+{% if w.cos.scheduler_map is defined %}
+set class-of-service interfaces {{ iface.name }} scheduler-map {{ w.cos.scheduler_map }}
+{% endif %}
+{% if w.cos.dscp_classifier is defined %}
+set class-of-service interfaces {{ iface.name }} unit {{ unit }} classifiers dscp {{ w.cos.dscp_classifier }}
+{% endif %}
+{% if w.cos.exp_classifier is defined %}
+set class-of-service interfaces {{ iface.name }} unit {{ unit }} classifiers exp {{ w.cos.exp_classifier }}
+{% endif %}
+{% if w.cos.exp_rewrite is defined %}
+set class-of-service interfaces {{ iface.name }} unit {{ unit }} rewrite-rules exp {{ w.cos.exp_rewrite }} protocol mpls-any
+{% endif %}
+{% endif %}
+
+{% set proto_list = w.deactivate_protocols | default(wan_defaults.deactivate_protocols) %}
+{% if 'ldp' in proto_list %}
+set protocols ldp interface {{ iface.name }}
+deactivate protocols ldp interface {{ iface.name }}
+{% endif %}
+{% if 'mpls' in proto_list %}
+set protocols mpls interface {{ iface.name }}
+deactivate protocols mpls interface {{ iface.name }}
+{% endif %}
+{% if 'ospf' in proto_list %}
+set protocols ospf area {{ area }} interface {{ iface.name }}
+deactivate protocols ospf area {{ area }} interface {{ iface.name }}
+{% endif %}
+{% if 'rsvp' in proto_list %}
+set protocols rsvp interface {{ iface.name }}
+deactivate protocols rsvp interface {{ iface.name }}
+{% endif %}
+{% endfor %}

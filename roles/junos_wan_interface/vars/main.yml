@@ -1,0 +1,24 @@
+---
+wan_defaults:
+  unit: 0
+  ospf_area: "0.0.0.0"
+  enable_mpls_family: true
+  deactivate_protocols:
+    - ldp
+    - mpls
+    - ospf
+    - rsvp
+
+junos_wan_interface_post_check_commands:
+  - show ospf neighbor
+  - show ldp neighbor
+  - show mpls interface
+  - show rsvp session
+
+junos_wan_interface_confirm_minutes: 10
+
+# Commits this run has made so far: every changed delete item plus the apply when it changed.
+# Evaluated where it is used, so it is 0 before the block and on every path that skips the two tasks.
+junos_wan_interface_commits_made: >-
+  {{ (junos_wan_interface_delete_result.results | default([]) | selectattr('changed') | list | length)
+     + (1 if ((junos_wan_interface_apply_result | default({}))['changed'] | default(false)) else 0) }}

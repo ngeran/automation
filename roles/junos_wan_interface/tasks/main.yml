@@ -1,0 +1,219 @@
+---
+- name: Collect target interface names
+  ansible.builtin.set_fact:
+    target_interfaces: >-
+      {{ juniper_interfaces | map(attribute='name') | list
+         if (wan_interface_selection | default('') | trim | length == 0)
+         else wan_interface_selection | split(',') | map('trim') | select() | unique | list }}
+
+- name: Fail if a requested interface is not defined in the inventory
+  ansible.builtin.fail:
+    msg: >-
+      Not defined in juniper_interfaces for this inventory:
+      {{ target_interfaces | difference(juniper_interfaces | map(attribute='name') | list) | join(', ') }}
+  when: (target_interfaces | difference(juniper_interfaces | map(attribute='name') | list)) | length > 0
+
+- name: Pre-check existing interface and protocol configurations
+  # junos_command drops everything after "|" and fails with a misleading
+  # "Display format 'set' is not supported" on an empty subtree, so fetch the
+  # full configuration once and filter it per interface in the next task.
+  junipernetworks.junos.junos_command:
+    rpcs:
+      - get-configuration
+    display: set
+  register: pre_check_results
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+
+- name: Parse existing configuration per interface
+  ansible.builtin.set_fact:
+    existing_iface_configs: >-
+      {%- set out = {} -%}
+      {%- set cfg_lines = pre_check_results.stdout_lines[0] | default([]) -%}
+      {%- for iface in target_interfaces -%}
+        {%- set iface_re = '^(set|deactivate) interfaces ' ~ (iface | regex_escape) ~ '\\b' -%}
+        {%- set proto_re = '^(set|deactivate) protocols (ospf|ldp|mpls|rsvp) .*\\b' ~ (iface | regex_escape) ~ '\\b' -%}
+        {%- set iface_lines = cfg_lines | select('match', iface_re) | list -%}
+        {%- set proto_lines = cfg_lines | select('match', proto_re) | list -%}
+        {%- set _ = out.update({
+          iface: {
+            'has_iface_cfg': (iface_lines | length > 0),
+            'iface_cfg': (iface_lines | join('\n')),
+            'has_proto_cfg': (proto_lines | length > 0),
+            'proto_cfg': (proto_lines | join('\n'))
+          }
+        }) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Ask whether to keep or delete existing interface configuration
+  ansible.builtin.pause:
+    prompt: |
+      ============================================================
+      Host: {{ inventory_hostname }} | Interface: {{ item }}
+      Existing interface config:
+      {{ existing_iface_configs[item].iface_cfg }}
+
+      Existing protocol config (OSPF/LDP/MPLS/RSVP):
+      {{ existing_iface_configs[item].proto_cfg if existing_iface_configs[item].has_proto_cfg else 'None' }}
+
+      Type 'keep' to exit playbook, or 'delete' to remove interface config:
+  loop: "{{ target_interfaces }}"
+  when: existing_iface_configs[item].has_iface_cfg | bool
+  register: first_choice_prompts
+
+- name: Exit playbook when user chooses to keep existing config
+  ansible.builtin.meta: end_play
+  when:
+    - first_choice_prompts.results is defined
+    - first_choice_prompts.results
+      | selectattr('user_input', 'defined')
+      | selectattr('user_input', 'match', '(?i)^keep$')
+      | list | length > 0
+
+- name: Fail if the answer for an existing configuration was neither 'keep' nor 'delete'
+  ansible.builtin.fail:
+    msg: "Answer '{{ first_answer }}' for {{ item }} on {{ inventory_hostname }} is neither 'keep' nor 'delete'. Stopping."
+  loop: "{{ target_interfaces }}"
+  when:
+    - existing_iface_configs[item].has_iface_cfg | bool
+    - first_answer is not search('(?i)^(keep|delete)$')
+  vars:
+    first_answer: "{{ first_choice_prompts.results
+      | selectattr('item', 'equalto', item)
+      | map(attribute='user_input')
+      | first | default('') }}"
+
+- name: Ask second confirmation before deleting existing interface config
+  ansible.builtin.pause:
+    prompt: |
+      FINAL CONFIRMATION for {{ inventory_hostname }} -> {{ item }}
+      This will run: delete interfaces {{ item }}
+      Type 'YES' in uppercase to proceed (anything else aborts):
+  loop: "{{ target_interfaces }}"
+  when:
+    - existing_iface_configs[item].has_iface_cfg | bool
+    - (first_choice_prompts.results
+       | selectattr('item', 'equalto', item)
+       | map(attribute='user_input')
+       | first | default('') | lower) == 'delete'
+  register: second_confirm_prompts
+
+- name: Fail if second deletion confirmation was not 'YES'
+  ansible.builtin.fail:
+    msg: "Deletion of {{ item }} on {{ inventory_hostname }} not confirmed with 'YES'. Stopping."
+  loop: "{{ target_interfaces }}"
+  when:
+    - existing_iface_configs[item].has_iface_cfg | bool
+    - (first_choice_prompts.results
+       | selectattr('item', 'equalto', item)
+       | map(attribute='user_input')
+       | first | default('') | lower) == 'delete'
+    - (second_confirm_prompts.results
+       | selectattr('item', 'equalto', item)
+       | map(attribute='user_input')
+       | first | default('')) != 'YES'
+
+- name: Save the current configuration before changing anything
+  junipernetworks.junos.junos_config:
+    backup: true
+  register: junos_wan_interface_backup_result
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+
+- name: Apply the change with automatic rollback
+  block:
+    - name: Delete confirmed existing interface configurations
+      junipernetworks.junos.junos_config:
+        lines:
+          - "delete interfaces {{ item }}"
+        comment: "CHANGE#{{ change_number }} Pre-clean delete {{ item }}"
+        confirm: "{{ junos_wan_interface_confirm_minutes }}"
+      loop: "{{ target_interfaces }}"
+      when:
+        - existing_iface_configs[item].has_iface_cfg | bool
+        - (second_confirm_prompts.results
+           | selectattr('item', 'equalto', item)
+           | map(attribute='user_input')
+           | first | default('')) == 'YES'
+      register: junos_wan_interface_delete_result
+      vars:
+        ansible_user: "{{ junos_username }}"
+        ansible_password: "{{ junos_password }}"
+
+    - name: Apply WAN interface template configuration
+      junipernetworks.junos.junos_config:
+        src: wan_interface.j2
+        comment: "CHANGE#{{ change_number }} WAN Interface {{ target_interfaces | join(', ') }} Configuration"
+        confirm: "{{ junos_wan_interface_confirm_minutes }}"
+      register: junos_wan_interface_apply_result
+      vars:
+        ansible_user: "{{ junos_username }}"
+        ansible_password: "{{ junos_password }}"
+
+    - name: Post-check interface configuration and protocol participation
+      junipernetworks.junos.junos_command:
+        commands: "{{ ['show configuration interfaces ' ~ item] + junos_wan_interface_post_check_commands }}"
+      loop: "{{ target_interfaces }}"
+      register: post_check_results
+      vars:
+        ansible_user: "{{ junos_username }}"
+        ansible_password: "{{ junos_password }}"
+
+    - name: Fail if active protocol state remains on a target interface
+      ansible.builtin.assert:
+        that:
+          - result.stdout[check_index] is not search("\\b" ~ (result.item | regex_escape) ~ "\\b")
+        fail_msg: "Post-check failed for {{ result.item }}: output of '{{ junos_wan_interface_post_check_commands[check_index - 1] }}' mentions the interface."
+        success_msg: "Post-check passed for {{ result.item }}: {{ junos_wan_interface_post_check_commands[check_index - 1] }}"
+      loop: "{{ post_check_results.results | product(range(1, junos_wan_interface_post_check_commands | length + 1) | list) | list }}"
+      loop_control:
+        label: "{{ item.0.item }} check {{ item.1 }}"
+      vars:
+        result: "{{ item.0 }}"
+        check_index: "{{ item.1 }}"
+
+    - name: Confirm the committed change before the revert timer expires
+      junipernetworks.junos.junos_config:
+        confirm_commit: true
+      when: junos_wan_interface_commits_made | int > 0
+      vars:
+        ansible_user: "{{ junos_username }}"
+        ansible_password: "{{ junos_password }}"
+
+  rescue:
+    - name: Roll back the commits of this run
+      junipernetworks.junos.junos_config:
+        rollback: "{{ junos_wan_interface_commits_made }}"
+        comment: "CHANGE#{{ change_number }} Rollback after failed run"
+      when: junos_wan_interface_commits_made | int > 0
+      register: junos_wan_interface_rollback_result
+      failed_when: false
+      vars:
+        ansible_user: "{{ junos_username }}"
+        ansible_password: "{{ junos_password }}"
+
+    - name: Stop with the failure and the rollback outcome
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_task['name'] }} failed on {{ inventory_hostname }}:
+          {{ ansible_failed_result['msg'] | default('see the task output above') }}.
+          Commits made by this run: {{ junos_wan_interface_commits_made }}.
+          {{ 'The device is back at its configuration from before this run.'
+             if ((junos_wan_interface_rollback_result | default({}))['changed'] | default(false))
+             else ('Junos reverts the commit(s) itself in ' ~ junos_wan_interface_confirm_minutes
+                   ~ ' minutes; otherwise run playbooks/juniper/wan_interfaces_rollback.yml.'
+                   if (junos_wan_interface_commits_made | int > 0)
+                   else 'Nothing was committed, nothing to roll back.') }}
+
+  always:
+    - name: Summarise the run
+      ansible.builtin.debug:
+        msg: >-
+          Interfaces: {{ target_interfaces | join(', ') }}.
+          Backup: {{ (junos_wan_interface_backup_result | default({}))['backup_path'] | default('none') }}.
+          Commits made: {{ junos_wan_interface_commits_made }}.
+          {{ 'Change applied and confirmed.' if (ansible_failed_task is not defined)
+             else 'Run failed; see the messages above.' }}

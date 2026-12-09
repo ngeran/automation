@@ -1,0 +1,627 @@
+# PLAN — Junos WAN interface playbook + junos-mcp
+
+Draft for review. Nothing in `~/github/ngeran/automation` or `~/.omni-nix` has been changed yet.
+Approve it (or edit this file, then approve) to start the build. The builder ticks a box only when its check passes.
+
+Amended and re-approved after the read-only probes of 10.0.0.203 (EX2300-C-12P, Junos 25.2R2-S1.5) and
+10.0.0.59:31041 (cRPD, Junos 26.2R1-S2.3): step A4 is replaced by an overridable post-check list, step A6
+(EX2300-fitting inventory entry) is new, the old A6 is now A7, and C2 targets the EX2300 entry.
+
+Amendment 2 (Part D, awaiting your approval — nothing of it is built yet): you asked for rollback "in case we come
+across the problem" and for a detailed decision tree. You chose automatic rollback plus a manual rollback
+playbook, confirmed commits with a 10-minute Junos revert timer, a configuration backup before the first commit,
+and a Markdown + Mermaid decision tree for this playbook only. Parts A and B are built and ticked, the review (C1)
+ran once on them; C1 is re-run on the Part D diff and C2 is done after Part D.
+
+## Goal
+Make `playbooks/juniper/wan_interfaces.yml` run to completion on 10.0.0.203 with a new "which interface(s)" prompt,
+and make `junos-mcp` start again under the MCP SDK 2.x that nixpkgs now ships.
+
+## Acceptance criteria
+- [ ] AC1 The pre-check survives an interface or protocol hierarchy that has no configuration (the reported
+      `Display format 'set' is not supported by remote device`) and fetches the configuration once per run.
+- [ ] AC2 `keep` ends the play before anything changes on the device; `delete` then `YES` deletes and re-applies;
+      anything else stops the play. No more `global flags not at the start of the expression`.
+- [ ] AC3 The rendered `wan_interface.j2` starts with `set interfaces <name> description …`, so `junos_config`
+      loads it in set format.
+- [ ] AC4 The post-check fails only when the selected interface appears in the output of the configured check
+      commands (role default: OSPF/LDP/MPLS/RSVP state; an inventory can override the list, and the dev EX2300
+      drops `show mpls interface`); state on other interfaces passes, and no check command errors on the target.
+- [ ] AC5 New prompt `Enter interface(s) to configure (e.g. xe-0/0/1, comma-separated; press Enter for all defined
+      in the inventory)`: Enter = every interface in `juniper_interfaces` (today's behaviour); typed names = only
+      those; a name missing from `juniper_interfaces` stops the play before any device task;
+      `-e wan_interface_selection=…` skips the prompt.
+- [ ] AC6 `junos-mcp` starts under mcp 2.3.0 and lists its 6 tools (`list_routers`, `get_facts`,
+      `get_bgp_summary`, `get_interfaces_terse`, `get_config`, `run_op`).
+- [ ] AC7 `ansible-playbook --syntax-check` passes for both playbooks and `ansible-lint --offline` reports no new
+      finding in `roles/`, `playbooks/`, `inventories/` (baseline: 14).
+- [ ] AC8 The `reviewer` subagent has reviewed both diffs and its findings are handled.
+- [ ] AC9 The dev inventory fits 10.0.0.203: a post-check list valid on the EX2300 and one interface entry that
+      Junos accepts on that switch (values from you).
+- [ ] AC10 When a task fails after this run has committed something (apply load, post-check, assert, confirm), the
+      play restores the configuration from before the run (`rollback N`, N = commits made by this run) and ends
+      `failed=1` with a message naming the failed task and the rollback outcome. A failure before any commit
+      changes nothing.
+- [ ] AC11 The delete and apply commits are `commit confirmed` (10 minutes, role default, overridable); they are
+      confirmed by a plain commit only after the post-check passes. A run that dies or loses the device after a
+      commit is reverted by Junos itself.
+- [ ] AC12 Before the first commit the play saves the active configuration to
+      `backup/<host>_config.<timestamp>` and prints the path in the summary.
+- [ ] AC13 `playbooks/juniper/wan_interfaces_rollback.yml` shows the commit history, asks for a rollback ID
+      (Enter or 0 aborts), restores it with a `CHANGE#` comment and shows the result. Nothing is changed unless a
+      valid ID is typed.
+- [ ] AC14 `docs/wan_interfaces_decision_tree.md` covers every task and branch of both roles (Mermaid flowchart,
+      outcome table, manual rollback procedure, failure modes); a script checks that every task name appears.
+
+## Files to touch
+- `roles/junos_wan_interface/tasks/main.yml` — steps A1, A3, A4, A5 (bugs 1–3, interface selection and validation),
+  C1 guard, D0 (optional), D2 (backup task), D3 (block/rescue/always around delete, apply, post-check, confirm)
+- `roles/junos_wan_interface/templates/wan_interface.j2` — steps A2, A5 (leading blank line; loop limited to the selection)
+- `roles/junos_wan_interface/vars/main.yml` — steps A4 (role default list of post-check commands), D1 (confirm
+  minutes, commits-made variable)
+- `inventories/development/group_vars/juniper_wan.yml` — steps A4 and A6 (EX2300 override of the list; EX2300 entry)
+- `playbooks/juniper/wan_interfaces.yml` — step A5 (fourth `vars_prompt`)
+- `playbooks/juniper/wan_interfaces_rollback.yml` — step D4 (new manual rollback playbook)
+- `roles/junos_wan_rollback/tasks/main.yml` — step D4 (new role)
+- `docs/wan_interfaces_decision_tree.md` — step D5 (new)
+- `~/.omni-nix/modules/apps/junos-mcp/server.py` — step B1 (import, class, two comments)
+- `~/.omni-nix/modules/apps/junos-mcp/default.nix` — step B1 (two comments)
+- Preview of the automation changes for A1–A5: `/tmp/opencode/plan_diff.patch` (65 changed lines). It was produced on a
+  scratch copy of the repo that already passed every check listed below. It does not include the amended A4,
+  A6, the C1 guard or Part D.
+
+## Conventions
+- Juniper modules stay `junipernetworks.junos.*` (pattern of both roles; the collection redirects to
+  `juniper.device`), everything else `ansible.builtin.*`. Device tasks keep their per-task
+  `ansible_user`/`ansible_password` and `comment: "CHANGE#{{ change_number }} …"`.
+- Task names stay imperative one-liners. A comment explains the module quirk that forces an approach, nothing else.
+- No renames: role facts keep their current names (`target_interfaces`, `existing_iface_configs`, …). The
+  `var-naming[no-role-prefix]` lint findings pre-exist and stay. The one new role variable,
+  `junos_wan_interface_post_check_commands` (role default, overridable by an inventory), is role-prefixed on
+  purpose so it adds no finding.
+- Part D follows the same rule: new variables and registered names are role-prefixed
+  (`junos_wan_interface_confirm_minutes`, `junos_wan_interface_commits_made`, `junos_wan_interface_*_result`,
+  `junos_wan_rollback_*`). New role `junos_wan_rollback` gets its own `roles/junos_wan_rollback/` directory with
+  only `tasks/main.yml` (no README, no defaults) and a README is not added to the existing role either.
+- Multi-line Jinja lives in folded scalars (`>-`) with `{%- … -%}` blocks. A regex word boundary is written `\\b`
+  and a newline `'\n'` inside Jinja string literals. Lines stay under 160 chars (ansible-lint default; the repo has
+  no lint config).
+- Edits are exact-match replacements, one step at a time. `~/github/ngeran/automation` is not a git repo, so the
+  originals are copied to `/tmp/opencode/orig/` first and the reviewer gets `diff -ru` output.
+- `~/.omni-nix` is a git repo with staged `flake.lock`/`flake.nix` changes of yours: they stay as they are. Only
+  the two module files are staged (flakes evaluate from the index). No commit; `omni-apply` is yours to run.
+
+## Steps
+Project check, run after every step in part A (commands from `~/github/ngeran/automation`):
+
+```
+ansible-playbook --syntax-check -i inventories/development/hosts.yml playbooks/juniper/wan_interfaces.yml
+ansible-playbook --syntax-check -i inventories/development/hosts.yml playbooks/juniper/interface_descriptions.yml
+```
+
+### Part A — `~/github/ngeran/automation`
+
+- [x] A0. Back up the originals once (a rerun must not overwrite the backup):
+  ```
+  [ ! -e /tmp/opencode/orig ] && mkdir -p /tmp/opencode/orig && cp -a --parents playbooks roles inventories /tmp/opencode/orig/
+  diff -r /tmp/opencode/orig/roles roles && diff -r /tmp/opencode/orig/playbooks playbooks && diff -r /tmp/opencode/orig/inventories inventories && echo BACKUP-OK
+  ```
+
+- [x] A1. Bug 2 — invalid regex. `^(?i)keep$` puts a global flag mid-pattern, which Python 3.14 rejects as soon as the
+      interface already has config. In the `meta: end_play` condition of `tasks/main.yml`:
+      `selectattr('user_input', 'match', '^(?i)keep$')` becomes `selectattr('user_input', 'match', '(?i)^keep$')`.
+  Check: project check, then
+  ```
+  grep -c "'(?i)^keep\$'" roles/junos_wan_interface/tasks/main.yml    # prints 1
+  ```
+
+- [x] A2. Bug 4 — leading blank line in `templates/wan_interface.j2`. `junos_config` guesses the format from the first
+      characters of the rendered text; a leading newline means "text" and Junos rejects `set` lines as curly-brace
+      config. Delete the empty line between `] | join('|') %}` and `set interfaces {{ iface.name }} description …`.
+  Check (verified: the current file prints a leading blank line, the fixed file starts with `set`):
+  ```
+  ansible localhost -c local -m ansible.builtin.template -a "src=roles/junos_wan_interface/templates/wan_interface.j2 dest=/tmp/opencode/render_check.txt" -e @inventories/development/group_vars/juniper_wan.yml -e @roles/junos_wan_interface/vars/main.yml -e '{"target_interfaces":["xe-0/0/8"]}' && head -c 32 /tmp/opencode/render_check.txt; echo
+  ```
+  Expected first line: `set interfaces xe-0/0/8 description`.
+
+- [x] A3. Bug 1 — the reported failure. `junos_command` drops everything after `|`, so the pre-check asked for one
+      empty subtree after another in `set` format, which the module reports as "not supported". Replace the loop of
+      five `show configuration … | display set` commands by one call and filter locally:
+  ```yaml
+  - name: Pre-check existing interface and protocol configurations
+    # junos_command drops everything after "|" and fails with a misleading
+    # "Display format 'set' is not supported" on an empty subtree, so fetch the
+    # full configuration once and filter it per interface in the next task.
+    junipernetworks.junos.junos_command:
+      rpcs:
+        - get-configuration
+      display: set
+    register: pre_check_results
+  ```
+  The parse task then loops over `target_interfaces` instead of `pre_check_results.results`, reads
+  `pre_check_results.stdout_lines[0]`, and selects lines with
+  `'^(set|deactivate) interfaces ' ~ (iface | regex_escape) ~ '\\b'` and
+  `'^(set|deactivate) protocols (ospf|ldp|mpls|rsvp) .*\\b' ~ (iface | regex_escape) ~ '\\b'`.
+      It writes the same keys as before (`has_iface_cfg`, `iface_cfg`, `has_proto_cfg`, `proto_cfg`), so the prompt,
+      delete and apply tasks do not change. `deactivate` lines count as existing config, as the old `| match` did.
+      Exact text: hunk 2 and 3 of `/tmp/opencode/plan_diff.patch`.
+  Check: project check, then the controller harness (real tasks file, only the device tasks stubbed):
+  ```
+  python3 /tmp/opencode/stub_role_tasks.py "$PWD" /tmp/opencode/stubbed_tasks.yml
+  python3 /tmp/opencode/pty_flow2.py keep /tmp/opencode/role_flow_test.yml -i localhost, -e HAS_CFG=true; echo "exit=$?"
+  python3 /tmp/opencode/pty_flow2.py delno /tmp/opencode/role_flow_test.yml -i localhost, -e HAS_CFG=true; echo "exit=$?"
+  ```
+  Expected: `keep` exits 0 and its prompt lists `set interfaces xe-0/0/8 …` and
+  `deactivate protocols ospf area 0.0.0.0 interface xe-0/0/8` but never `xe-0/0/80`; `delno` exits non-zero with
+  `not confirmed with 'YES'`; neither prints `STUB` nor `fatal`.
+
+- [x] A4. Bug 3 — post-check never filtered, and its commands are platform-dependent (amended after the probes).
+      `| match {{ item }}` was stripped as well, so the assert looked at the complete `show ospf neighbor` output
+      and would fail on any neighbour anywhere. The probes also showed that the EX2300 rejects
+      `show mpls interface` and the cRPD rejects `show rsvp session` (each an RPC error that fails the task), and
+      that `| display set` fails on the first post-check command as well: Junos 25.2/26.2 never answer
+      `<command format="set">` with `<configuration-set>`. So the list of operational commands becomes a role
+      default that an inventory can override, the first command becomes a plain text show, and one generic assert
+      covers every interface/command pair.
+      `roles/junos_wan_interface/vars/main.yml` gains:
+  ```yaml
+  junos_wan_interface_post_check_commands:
+    - show ospf neighbor
+    - show ldp neighbor
+    - show mpls interface
+    - show rsvp session
+  ```
+      `inventories/development/group_vars/juniper_wan.yml` overrides it for the EX2300 (same list without
+      `show mpls interface`). In `tasks/main.yml` the post-check `commands:` become
+  ```yaml
+      commands: "{{ ['show configuration interfaces ' ~ item] + junos_wan_interface_post_check_commands }}"
+  ```
+      and the four fixed asserts are replaced by:
+  ```yaml
+      - name: Fail if active protocol state remains on a target interface
+        ansible.builtin.assert:
+          that:
+            - result.stdout[check_index] is not search("\\b" ~ (result.item | regex_escape) ~ "\\b")
+          fail_msg: "Post-check failed for {{ result.item }}: output of '{{ junos_wan_interface_post_check_commands[check_index - 1] }}' mentions the interface."
+          success_msg: "Post-check passed for {{ result.item }}: {{ junos_wan_interface_post_check_commands[check_index - 1] }}"
+        loop: "{{ post_check_results.results | product(range(1, junos_wan_interface_post_check_commands | length + 1) | list) | list }}"
+        loop_control:
+          label: "{{ item.0.item }} check {{ item.1 }}"
+        vars:
+          result: "{{ item.0 }}"
+          check_index: "{{ item.1 }}"
+  ```
+      The first command only shows the resulting interface configuration; nothing asserts on it.
+      Check: project check, then the dev override is visible to the dev inventory without touching the device
+      (`/tmp/opencode/vars_probe.yml`: `hosts: juniper_wan`, `connection: local`, one `debug` task):
+  ```
+  ansible-playbook -i inventories/development/hosts.yml /tmp/opencode/vars_probe.yml
+  ansible-playbook -i localhost, /tmp/opencode/commands_probe.yml
+  python3 /tmp/opencode/stub_role_tasks.py "$PWD" /tmp/opencode/stubbed_tasks.yml
+  ansible-playbook -i localhost, /tmp/opencode/role_flow_test.yml -e HAS_CFG=false < /dev/null > /tmp/opencode/step_a4_fresh.log 2>&1; echo "exit=$?"
+  grep -c "Post-check passed for xe-0/0/8" /tmp/opencode/step_a4_fresh.log
+  ansible-playbook -i localhost, /tmp/opencode/role_flow_test.yml -e HAS_CFG=false -e POST_ACTIVE=true < /dev/null > /tmp/opencode/step_a4_active.log 2>&1; echo "exit=$?"
+  grep -c "output of 'show ospf neighbor' mentions the interface" /tmp/opencode/step_a4_active.log
+  ```
+  Expected: the first probe prints the three commands without `show mpls interface`; the second prints
+  `COMMANDS-TEMPLATE-OK` (the templated `commands:` argument resolves to the expected list with the role default
+  and with the override); the first harness run exits 0 and prints
+  four pass messages (one per command; the fixture holds `xe-0/0/80` lines only); the second exits non-zero and
+  names `show ospf neighbor` (the fixture holds one `xe-0/0/8.0` OSPF neighbour line).
+
+- [x] A5. Feature — interface prompt, option A (inventory filter).
+  `playbooks/juniper/wan_interfaces.yml`, after the `change_number` prompt:
+  ```yaml
+      - name: wan_interface_selection
+        prompt: "Enter interface(s) to configure (e.g. xe-0/0/1, comma-separated; press Enter for all defined in the inventory)"
+        private: false
+        default: ""
+  ```
+  `roles/junos_wan_interface/tasks/main.yml`, first task plus one new task:
+  ```yaml
+  - name: Collect target interface names
+    ansible.builtin.set_fact:
+      target_interfaces: >-
+        {{ juniper_interfaces | map(attribute='name') | list
+           if (wan_interface_selection | default('') | trim | length == 0)
+           else wan_interface_selection | split(',') | map('trim') | select() | list }}
+
+  - name: Fail if a requested interface is not defined in the inventory
+    ansible.builtin.fail:
+      msg: >-
+        Not defined in juniper_interfaces for this inventory:
+        {{ target_interfaces | difference(juniper_interfaces | map(attribute='name') | list) | join(', ') }}
+    when: (target_interfaces | difference(juniper_interfaces | map(attribute='name') | list)) | length > 0
+  ```
+  `templates/wan_interface.j2` line 1 becomes
+  `{% for iface in juniper_interfaces if (iface.mode | default('wan')) == 'wan' and iface.name in target_interfaces %}`.
+  `vars_prompt` accepts `default` in ansible-core 2.21.5 and a value given with `-e` skips the prompt (both read in
+  the installed source). An interface you type must have its entry in
+  `inventories/<env>/group_vars/juniper_wan.yml`; the dev entry for the EX2300 is added in A6.
+  Check: project check; two scratch files are written in this step (`/tmp/opencode/prompt_test.yml`, a copy of the
+  play's `vars_prompt` against localhost, and a pty driver for it); then the full harness:
+  ```
+  bash /tmp/opencode/run_flow_tests.sh "$PWD"
+  python3 /tmp/opencode/pty_prompts.py prompt_enter /tmp/opencode/prompt_test.yml dummy dummy CHG1 ""
+  python3 /tmp/opencode/pty_prompts.py prompt_one /tmp/opencode/prompt_test.yml dummy dummy CHG1 "xe-0/0/8"
+  ansible-playbook /tmp/opencode/prompt_test.yml -e junos_username=dummy -e junos_password=dummy -e change_number=CHG1 -e wan_interface_selection=ge-0/0/1 < /dev/null
+  ```
+  Expected: seven scenarios (`fresh`, `post_active`, `unknown`, `subset`, `keep`, `delyes`, `delno`) print `PASS`
+  and the last line is `ALL FLOW CHECKS PASSED`. Every prompt-test run prints `PROMPT-BLOCK-MATCHES-PLAYBOOK`
+  (Ansible loads `vars_prompt` as a literal list, so `prompt_test.yml` carries a copy and its first task asserts
+  the copy equals the playbook's block). Pressing Enter gives `RESOLVED=['xe-0/0/8']` (every inventory interface);
+  typing `xe-0/0/8` gives the same list for that one name; the `-e` run shows no prompt line and
+  `RESOLVED=['ge-0/0/1']`.
+
+- [x] A6. Dev inventory entry for the EX2300 (approved by you; your values: `ge-0/0/8`, `10.247.0.8/31`, description
+      `TEST|EX2300|ge-0/0/8|1G|1G|LAB/0|C2-ACCEPTANCE`, old `xe-0/0/8` entry removed). The `xe-0/0/8` entry describes a 10G WAN port on a
+      core router; the switch has no `xe-*` ports and rejects LDP/MPLS/RSVP and most CoS statements.
+      `inventories/development/group_vars/juniper_wan.yml` gets one entry whose lines Junos accepts on an
+      EX2300-C-12P: a `ge-0/0/x` port, `enable_mpls_family: false`, no `cos`, `deactivate_protocols` limited to
+      `[ospf]` (OSPF is already configured on the switch). Port, IPv4 address and description come from you, and you
+      decide whether the old `xe-0/0/8` entry stays in the dev inventory (with Enter meaning "all", it would be
+      applied too and rejected by Junos).
+  Check: project check, then A7. The controller harness is re-run when its markers still match the dev entry;
+      otherwise it runs on a scratch copy that still carries the pre-A6 inventory.
+      Result: project check OK; harness `ALL FLOW CHECKS PASSED` (30 checks) on a scratch copy with the pre-A6
+      inventory; on the real inventory the fresh flow renders `ge-0/0/8`, `xe-0/0/8` is now rejected as not defined,
+      and Enter at the prompt resolves to `['ge-0/0/8']`.
+
+- [x] A7. Lint: no new finding in project files. Line numbers are stripped because they shift.
+  ```
+  ansible-lint --offline -f pep8 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E '^(roles|playbooks|inventories)/' | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort > /tmp/opencode/lint_after.txt
+  sed 's/\x1b\[[0-9;]*m//g' /tmp/opencode/lint_before.txt | grep -E '^(roles|playbooks|inventories)/' | sed -E 's/:[0-9]+:[0-9]+:/:/' | sort > /tmp/opencode/lint_before_proj.txt
+  diff /tmp/opencode/lint_before_proj.txt /tmp/opencode/lint_after.txt && echo "NO NEW LINT VIOLATIONS"
+  ```
+  Expected: identical lists (14 findings: 2 `fqcn[keyword]`, 5 `fqcn[canonical]`, 7 `var-naming[no-role-prefix]`).
+      Result: 14 findings before and after, identical lists (`NO NEW LINT VIOLATIONS`).
+
+### Part B — `~/.omni-nix/modules/apps/junos-mcp`
+
+- [x] B1. Port to the MCP SDK 2.x API. The nixpkgs update moved the server's Python environment from mcp 1.x to
+      2.3.0, which removed `mcp.server.fastmcp`. Four exact replacements in `server.py`:
+  ```
+  line 2:    … over MCP (FastMCP + PyEZ).            →  … over MCP (MCP SDK MCPServer + PyEZ).
+  lines 25-28: comment "Official MCP SDK's FastMCP (not the `fastmcp` package): …" keeps its pydantic/fastmcp
+             rationale; "FastMCP" becomes "MCPServer", and one sentence is added: "MCP SDK 2.x renamed FastMCP to
+             MCPServer (mcp.server.mcpserver); the decorators and run() are unchanged."
+  line 29:   from mcp.server.fastmcp import FastMCP  →  from mcp.server.mcpserver import MCPServer
+  line 110:  mcp = FastMCP("junos")                   →  mcp = MCPServer("junos")
+  ```
+  Two comment fixes in `default.nix`: line 1 `(FastMCP + PyEZ)` becomes `(MCP SDK MCPServer + PyEZ)`, line 49
+  `(includes FastMCP)` becomes `(includes MCPServer)`.
+  Check: `/tmp/opencode/mcp_smoke_file.py` (written in this step; same client as the smoke test that already passed
+  on a scratch copy, taking the server file as argument):
+  ```
+  /nix/store/vfanim259wyfsph7p50i6ghv19d3nwpx-python3-3.14.10-env/bin/python /tmp/opencode/mcp_smoke_file.py /home/nikos/.omni-nix/modules/apps/junos-mcp/server.py
+  git -C /home/nikos/.omni-nix diff --stat -- modules/apps/junos-mcp
+  ```
+  Expected: `serverInfo: name='junos'`, the 6 tool names, `isError: False` and the router list; diff stat shows only
+  the two module files.
+      Result: `SMOKE-OK` (name `junos`, 6 tools, 10 routers from `list_routers`); diff stat 2 files, 8 insertions,
+      7 deletions; your staged `flake.lock`/`flake.nix` untouched.
+
+- [x] B2. Stage and evaluate. Tier: evaluation only, no switch.
+  ```
+  git -C /home/nikos/.omni-nix add modules/apps/junos-mcp/server.py modules/apps/junos-mcp/default.nix
+  git -C /home/nikos/.omni-nix status --short
+  cd /home/nikos/.omni-nix && nix build --override-input velocity "git+file:///home/nikos/.config/quickshell?dirty=1" .#nixosConfigurations.nixos-btw.config.system.build.toplevel
+  ```
+  Expected: status shows the two files staged next to your staged `flake.lock`/`flake.nix`; the build exits 0.
+      Result: status shows both module files staged next to `flake.lock`/`flake.nix`; the build exited 0 (store path
+      `/nix/store/cjv7hlv0z0mw03jvh3k33pihvjy6fqa0-nixos-system-nixos-btw-26.11.20261203.dd3cfca`). The command
+      was run with `--no-link --print-out-paths` so your existing `result` symlink stayed untouched.
+
+- [ ] B3. You apply; the builder verifies the installed binary. `nixos-rebuild dry-activate` is the optional
+      no-switch test; `omni-apply` is run by you. Afterwards:
+  ```
+  /nix/store/vfanim259wyfsph7p50i6ghv19d3nwpx-python3-3.14.10-env/bin/python /tmp/opencode/mcp_smoke_file.py --installed
+  ```
+  Expected: same output as B1, from the `junos-mcp` on `PATH`. OpenCode and Claude Code need a restart to pick up
+  the repaired server.
+
+### Part D — rollback and decision tree (amendment 2)
+
+What you chose: automatic rollback on failure plus a manual rollback playbook; confirmed commits with a 10-minute
+Junos revert timer; a configuration backup file before the first commit; a Markdown + Mermaid decision tree for
+this playbook only.
+
+Facts the design relies on (verified in the module source and on the controller):
+- `junos_config` cannot load without committing: every load is committed at once. Rollback therefore is a new
+  commit that restores an earlier configuration: `rollback: N`, N = the commits this run made (0, 1 or 2).
+- `confirm: <minutes>` makes the delete and apply commits `commit confirmed <minutes>`: active at once, reverted by
+  Junos when the timer expires unless a plain `commit` follows (`confirm_commit: true`). This covers what the role
+  cannot do itself: controller killed, SSH lost, host unreachable (an unreachable host does not enter `rescue`;
+  proven on this controller with ansible-core 2.21.5).
+- `backup: true` must be its own read-only task: the action plugin overwrites the task's `changed` with "file
+  written", and the commit count is derived from `changed`.
+- `ansible_failed_task` and `ansible_failed_result` are set while a block is rescuing and stay readable in
+  `always`; on the success path they are undefined.
+
+- [x] D0. Two follow-ups from the review (you chose “Approve with D0”):
+  1. Close Risk 2: drop the second `when` condition
+     (`first_choice_prompts.results | selectattr('item', 'equalto', item) | selectattr('user_input', 'defined') | list | length > 0`)
+     from the C1 guard task. With a non-terminal stdin the first prompt is skipped; the guard then stops the play
+     with `Answer '' for <interface> … is neither 'keep' nor 'delete'` before anything changes.
+  2. Deduplicate typed names: append `| unique` after `select()` in the `target_interfaces` expression.
+  Check: project check; `bash /tmp/opencode/make_a6_scratch.sh "$PWD"` then `bash /tmp/opencode/run_flow_tests.sh <scratch>`
+  → `ALL FLOW CHECKS PASSED`; `ansible-playbook -i localhost, /tmp/opencode/role_flow_test.yml -e HAS_CFG=true < /dev/null`
+  ends with `is neither 'keep' nor 'delete'` and no `STUB` line.
+  Result: both edits applied; project check OK; harness 38/38, `ALL FLOW CHECKS PASSED`; the non-interactive run
+  from the harness scratch copy stops with `Answer '' for xe-0/0/8 … is neither 'keep' nor 'delete'` (exit 2) and
+  no `STUB` line (`/tmp/opencode/step_d0_nontty.log`). Risk 2 is closed.
+
+- [x] D1. `roles/junos_wan_interface/vars/main.yml`, append:
+  ```yaml
+  junos_wan_interface_confirm_minutes: 10
+
+  # Commits this run has made so far: every changed delete item plus the apply when it changed.
+  # Evaluated where it is used, so it is 0 before the block and on every path that skips the two tasks.
+  junos_wan_interface_commits_made: >-
+    {{ (junos_wan_interface_delete_result.results | default([]) | selectattr('changed') | list | length)
+       + (1 if ((junos_wan_interface_apply_result | default({}))['changed'] | default(false)) else 0) }}
+  ```
+  Bracket access (`['changed']`) on purpose: a missing key then becomes Undefined, where `.changed` on a plain
+  dict raises.
+  Check: project check; `/tmp/opencode/partd_probe.yml` evaluates the variable and the D4 messages from the plan
+  text with five inputs (nothing committed → `0`; apply only → `1`; two deletes and an apply → `3`; one of two
+  deletes failed → `1`; apply failed after one delete → `1`).
+  Result: applied; project check OK; `/tmp/opencode/d1_probe.yml` evaluates the variable from the real file for six
+  inputs (additionally: both results undefined → `0`), all OK. The D4 messages are checked again in D4.
+
+- [x] D2. Harness only (scratch, no repo change): `/tmp/opencode/stub_role_tasks.py` learns `block`/`rescue`/
+  `always`, prints the stub marker as `STUB: would load configuration on the device: {{ {task, args, item} | to_json }}`,
+  gives every registered device stub `changed_when: true` (loop items included) and
+  `failed_when: STUB_FAIL_TASK == '<task name>'`, and adds `backup_path` to the backup stub's result. Pre- and
+  post-check keep their fixture stubs. Check: on the unchanged role the harness still reports
+  `ALL FLOW CHECKS PASSED` (38 checks).
+  Result: rewritten (recursion into the three sections; marker carries task, item and every argument
+  as `key=value;` pairs on one line instead of JSON, because the callback escapes inner quotes —
+  same information, grep-friendly; optional role name and fixture file arguments for the D5 role).
+  On the unchanged role: 38 PASS, `ALL FLOW CHECKS PASSED` (/tmp/opencode/step_d2_harness.log).
+
+- [x] D3. `roles/junos_wan_interface/tasks/main.yml`: new task after `Fail if the second deletion confirmation was
+  not YES`, right before the block (so `keep`, an invalid answer, a missing `YES` and an unknown name write no
+  file):
+  ```yaml
+  - name: Save the current configuration before changing anything
+    junipernetworks.junos.junos_config:
+      backup: true
+    register: junos_wan_interface_backup_result
+    vars:
+      ansible_user: "{{ junos_username }}"
+      ansible_password: "{{ junos_password }}"
+  ```
+  File written by the module: `backup/<inventory_hostname>_config.<YYYY-MM-DD@HH:MM:SS>` (set format); the task
+  shows as `changed` in the recap.
+  Result: task added as specified. Project check OK; harness 38 PASS
+  (/tmp/opencode/step_d3_harness.log); `fresh`: the `backup=True` marker is printed before the apply marker; `keep`:
+  no backup marker and no device stub.
+  Check: project check; harness `fresh`: the `'backup': true` marker comes before every `'confirm'` marker; `keep`:
+  no `'backup'` marker.
+
+- [x] D4. Same file: the delete task, the apply task, the post-check and the assert move into a block, unchanged
+  except for the additions marked `new`:
+  ```yaml
+  - name: Apply the change with automatic rollback
+    block:
+      - name: <existing delete task>
+        # …
+        confirm: "{{ junos_wan_interface_confirm_minutes }}"        # new
+        register: junos_wan_interface_delete_result                 # new
+      - name: <existing apply task>
+        # …
+        confirm: "{{ junos_wan_interface_confirm_minutes }}"        # new
+        register: junos_wan_interface_apply_result                  # new
+      # <existing post-check and assert tasks, unchanged>
+      - name: Confirm the committed change before the revert timer expires   # new
+        junipernetworks.junos.junos_config:
+          confirm_commit: true
+        when: junos_wan_interface_commits_made | int > 0
+        vars:
+          ansible_user: "{{ junos_username }}"
+          ansible_password: "{{ junos_password }}"
+    rescue:
+      - name: Roll back the commits of this run
+        junipernetworks.junos.junos_config:
+          rollback: "{{ junos_wan_interface_commits_made }}"
+          comment: "CHANGE#{{ change_number }} Rollback after failed run"
+        when: junos_wan_interface_commits_made | int > 0
+        register: junos_wan_interface_rollback_result
+        failed_when: false
+        vars:
+          ansible_user: "{{ junos_username }}"
+          ansible_password: "{{ junos_password }}"
+      - name: Stop with the failure and the rollback outcome
+        ansible.builtin.fail:
+          msg: >-
+            {{ ansible_failed_task['name'] }} failed on {{ inventory_hostname }}:
+            {{ ansible_failed_result['msg'] | default('see the task output above') }}.
+            Commits made by this run: {{ junos_wan_interface_commits_made }}.
+            {{ 'The device is back at its configuration from before this run.'
+               if ((junos_wan_interface_rollback_result | default({}))['changed'] | default(false))
+               else ('Junos reverts the commit(s) itself in ' ~ junos_wan_interface_confirm_minutes
+                     ~ ' minutes; otherwise run playbooks/juniper/wan_interfaces_rollback.yml.'
+                     if (junos_wan_interface_commits_made | int > 0)
+                     else 'Nothing was committed, nothing to roll back.') }}
+    always:
+      - name: Summarise the run
+        ansible.builtin.debug:
+          msg: >-
+            Interfaces: {{ target_interfaces | join(', ') }}.
+            Backup: {{ (junos_wan_interface_backup_result | default({}))['backup_path'] | default('none') }}.
+            Commits made: {{ junos_wan_interface_commits_made }}.
+            {{ 'Change applied and confirmed.' if (ansible_failed_task is not defined)
+               else 'Run failed; see the messages above.' }}
+  ```
+  Behaviour: `rescue` runs for every failed task after the block started (delete load, apply load, post-check RPC
+  error, assert, confirm commit). With no commit made it only stops the play. With commits it restores
+  `rollback N`; if that fails the message says that Junos reverts the confirmed commits at the 10-minute mark and
+  names the manual playbook. `failed_when: false` keeps a failed rollback inside the flow instead of using
+  `ignore_errors`. An unreachable host never reaches `rescue`; the timer covers it.
+  Check: project check; harness scenarios (new in `/tmp/opencode/run_flow_tests.sh`): `rollback2` (delete+YES,
+  active protocol state after the apply) → `'rollback': '2'`, no `'confirm_commit'`, `Commits made by this run: 2`,
+  "back at its configuration from before this run", recap `failed=1`; `rollback1` (delete+YES, apply stub fails)
+  → `'rollback': '1'`, `Commits made by this run: 1`; `rollbackfail` (rollback stub fails) → "Junos reverts the
+  commit(s) itself in 10 minutes" and the playbook name; `fresh` and `delyes` → `'confirm': '10'` on the apply
+  stub, `'confirm_commit': true` after the post-check passed, summary `Change applied and confirmed.`; `keep`,
+  `delno`, `abort` → no `'backup'`, no `'confirm'`.
+  Result (built): tasks/main.yml is 219 lines, longest line 159; project check OK. Harness on the scratch copy:
+  72 checks, `ALL FLOW CHECKS PASSED` (`/tmp/opencode/step_d4_harness3.log`). `rollback2`: `rollback=2;`, no
+  confirm commit, "Commits made by this run: 2. The device is back at its configuration from before this run.",
+  recap `failed=1 rescued=1`. `rollback1`: `rollback=1;`, "Commits made by this run: 1", same rollback line.
+  `rollbackfail`: the failing rollback stub is `...ignoring` (harness note below), message "Junos reverts the
+  commit(s) itself in 10 minutes; otherwise run playbooks/juniper/wan_interfaces_rollback.yml.", recap
+  `failed=1 rescued=1 ignored=1`. `fresh` and `delyes`: backup marker before the apply marker, `confirm=10;` on
+  the apply, `confirm_commit=True;` after the post-check passed, "Change applied and confirmed." `keep`,
+  `delno`, `abort`: no backup marker, no commit. Harness notes: `STUB_FAIL_TASK` must be passed as JSON
+  (`-e '{"STUB_FAIL_TASK":"<task name>"}'`; the `key=value` form splits on spaces); a stub whose real task has
+  `failed_when: false` gets `ignore_errors: true`, so the failing rollback is swallowed inside `rescue` like the
+  real task swallows it (the result keeps `changed: false`, which is what the message tests).
+
+- [x] D5. Manual rollback, new files:
+  `playbooks/juniper/wan_interfaces_rollback.yml`: play `Roll back a WAN interface change on Junos`, `hosts:
+  juniper_wan`, `gather_facts: false`, `collections: [junipernetworks.junos]`, the same three prompts
+  (`junos_username`, `junos_password`, `change_number`), `roles: [junos_wan_rollback]`.
+  `roles/junos_wan_rollback/tasks/main.yml`:
+  ```yaml
+  - name: Show the commit history                      # junos_command: show system commit
+  - name: Print the commit history                     # debug: stdout_lines[0]
+  - name: Ask for the rollback ID                      # pause: "Enter rollback ID (1-49; 0 or Enter aborts)"
+  - name: Exit when no rollback ID was given           # meta: end_play (undefined, empty or "0" answer)
+  - name: Fail if the answer is not a rollback ID      # not ^[1-9][0-9]*$ or greater than 49
+  - name: Roll back the device                         # junos_config: rollback: <ID>,
+      # comment: "CHANGE#{{ change_number }} Rollback <ID> requested by operator"
+  - name: Show the commit history again                # junos_command: show system commit
+  - name: Print the commit history after the rollback  # debug
+  - name: Show the interface configuration after the rollback
+      # junos_command: "show configuration interfaces {{ item }}", loop over juniper_interfaces names
+  - name: Print the interface configuration after the rollback   # debug
+  ```
+  Every device task carries the per-task `ansible_user`/`ansible_password`; names above are the final task names.
+  Check: syntax-check of the new playbook; rollback-role harness (same stubber): Enter → ends without `'rollback'`;
+  `2` → `'rollback': 2` and the `requested by operator` comment; `abc` and `50` → `is not a rollback ID`, no
+  `'rollback'`.
+  Result (built): both files written exactly as listed (playbook 20 lines; role tasks 77 lines, 10 tasks, longest
+  line 118; register names `junos_wan_rollback_history`, `junos_wan_rollback_answer`, `junos_wan_rollback_result`,
+  `junos_wan_rollback_history_after`, `junos_wan_rollback_interfaces`). Checks: syntax-check of the new playbook
+  OK; `/tmp/opencode/run_rollback_tests.sh "$PWD"` (real role tasks, device tasks stubbed by the same stubber)
+  → 26 checks, `ALL ROLLBACK CHECKS PASSED`: a non-terminal stdin and Enter both end the play at `Exit when no
+  rollback ID was given` with no `rollback=` marker; `2` → `task=Roll back the device item=none
+  comment=CHANGE#CHGTEST Rollback 2 requested by operator; rollback=2;`, history printed before and after,
+  interface print, end marker, `failed=0`; `abc` and `50` → `'…' is not a rollback ID between 1 and 49 on
+  localhost. Nothing was changed.`, no rollback marker. Main harness still 72 PASS after the generator change
+  (stubs now keep the task's own `vars` minus the two connection variables, so module arguments resolve as on
+  the device).
+
+- [x] D6. `docs/wan_interfaces_decision_tree.md`: how the play decides, step by step: the four prompts; selection
+  and validation; pre-check and parse; no existing configuration; `keep`; `delete` and the `YES` confirmation;
+  invalid answers; backup; the two confirmed commits; post-check and assert; confirm commit; summary; every
+  rescue path (nothing committed, rolled back, rollback failed); run killed or device unreachable (timer); plus an
+  outcome table (path, commits, final device state, how to undo), the manual rollback procedure (read
+  `show system commit`, count entries, the `CHANGE#` comments), the failure modes and the post-check override.
+  One Mermaid flowchart with one node per task and branch. The rollback-ID mapping is written as "count the
+  entries" and fixed with the real `show system commit` output after C2.
+  Check: `/tmp/opencode/doc_check.py` passes: every task `name:` of both roles appears in the document and every
+  Mermaid node used in an edge is declared (no Mermaid renderer is available here; syntax is checked by eye).
+  Result: written (253 lines: inputs, one Mermaid flowchart with 50 nodes, step by step, outcomes, manual rollback,
+  failure modes, post-check override). `doc_check.py`: 19 of 19 and 10 of 10 task names found, 50 nodes declared and
+  50 used in edges, `DOC-CHECK OK`. Mermaid syntax checked by eye only.
+
+- [x] D7. Project checks: syntax-check of the three playbooks; lint delta against the A7 baseline. Expected: the
+  same 14 findings plus 4 of the pre-existing kinds (three `fqcn[canonical]` and one `fqcn[keyword]` for the new
+  role and playbook); anything else is fixed.
+  Result: the three playbooks pass `--syntax-check`. Lint: 22 findings = the 14 baseline plus 8 of the two
+  pre-existing kinds — 7 `fqcn[canonical]` (3 for the backup, confirm and rollback `junos_config` tasks added to
+  `roles/junos_wan_interface`, 4 for the new role's three `junos_command` and one `junos_config` task) and 1
+  `fqcn[keyword]` for the new playbook. The plan's count of 4 missed those four device tasks; the findings follow the
+  repo convention (`junipernetworks.junos.*`, migration out of scope), so they stay. Nothing of another kind
+  (/tmp/opencode/lint_after_proj.txt).
+
+### Part C — review and acceptance
+
+- [x] C1. `reviewer` subagent on both diffs (`diff -ru /tmp/opencode/orig/roles roles`,
+      `diff -ru /tmp/opencode/orig/playbooks playbooks`, `git -C /home/nikos/.omni-nix diff -- modules/apps/junos-mcp`).
+      Result: "ship", no blocker. Its one should-fix (a first answer such as `abort` fell through to the apply) is
+      closed by the new task `Fail if the answer for an existing configuration was neither 'keep' nor 'delete'`;
+      harness 38 checks pass on the scratch copy, lint delta still 14. Its nit (typed duplicates) is D0.2.
+
+- [ ] C3. `reviewer` subagent again on the Part D diff (role, new playbook, new role, document). Findings are
+      fixed and re-verified with the harness and D7.
+
+- [ ] C2. Final acceptance on the real device, run by you, after Part D:
+  ```
+  ansible-playbook -i inventories/development/hosts.yml playbooks/juniper/wan_interfaces.yml
+  ```
+  Expected: the fourth prompt appears; pre-check is `ok`; with Enter (or by typing its name) the play saves the
+  backup, configures the EX2300 entry from A6, the post-check passes and the recap shows `failed=0`, `rescued=0`
+  (`changed=3`: backup, apply, confirm — `4` after a confirmed delete; after `keep` it stops with `changed=0`).
+  Afterwards the builder reads `show system commit` with the read-only probe to fix the rollback-ID mapping in the
+  document.
+
+## Tests / verification
+- Controller harness (`/tmp/opencode/run_flow_tests.sh`): runs the real `tasks/main.yml` with only the device
+  tasks replaced by fixtures, through every flow: fresh, fresh with active protocol state, unknown name, typed
+  subset, keep, delete+YES, delete+NO, `abort`, empty answer (answers typed into the real prompts through a pty).
+  It also renders the real template and asserts its first line and its interface scope. It runs on a scratch copy
+  of the repo (`/tmp/opencode/make_a6_scratch.sh`) that carries the pre-A6 `xe-0/0/8` inventory its markers are
+  written for; the real dev inventory is covered by the A5/A6 checks. Latest result: 38 checks pass after the C1 fix.
+- Part D extends the same harness (D2): block-aware stubs, failure injection through `STUB_FAIL_TASK`, and the
+  scenarios `rollback2`, `rollback1`, `rollbackfail` plus the rollback role (D5). Rollback and confirmed commits
+  themselves are not exercised against a device; C2 is their first real run.
+- Project checks: syntax-check of the three playbooks, lint delta (A7, D7).
+- Read-only device probes (`/tmp/opencode/probe_203.py`, show/get requests only, run on 10.0.0.203 and
+  10.0.0.59:31041): reply shapes for empty and non-empty subtrees, the full `get-configuration` output through the
+  planned parsing, and which of the four operational commands each platform accepts. They prove A3 and the A4
+  command list; the apply step is only proven by C2.
+- junos-mcp: stdio client against the edited `server.py` (B1), NixOS evaluation-only build (B2), installed binary
+  after `omni-apply` (B3). Test without switching: `nixos-rebuild dry-activate` (yours).
+- Not covered by the builder: any command that changes a device. C2 is the proof on 10.0.0.203.
+
+## Out of scope
+- Pinning `mcp<2` in `default.nix` instead of porting; wiring `junos-mcp` into Claude Code.
+- `playbooks/juniper/interface_descriptions.yml` and its role (its template already renders correctly).
+- Adding `xe-0/0/1` (or any interface other than the A6 entry) to the inventory.
+- Renaming role variables for `var-naming`, replacing the `collections:` keyword, migrating to `juniper.device.*`
+  FQCNs, touching the vendored `collections/` directory.
+- Committing in `~/.omni-nix`.
+- Rollback for `playbooks/juniper/interface_descriptions.yml`, `commit check`/`check_commit` (a `commit check`
+  during a confirmed-commit timer confirms the pending change on recent Junos), handling unreachable hosts inside
+  the role (the timer covers it; proven that `rescue` is not entered).
+
+## Risks / open questions
+1. Closed by the probes: on both Junos versions an operational command without output returns a childless reply
+   whose text is a newline, and `junos_command` turns that into an empty string. The module's text path still has no
+   guard for an element without text, but no probe produced one. If a device ever does, the fix is to switch that
+   command to its native RPC, whose output path is always safe.
+2. With a non-terminal stdin the `pause` tasks are skipped. The role then never deletes, but it applies the template
+   over existing configuration without asking (pre-existing, seen on the scratch copy). D0.1 closes this; without
+   D0 it stays.
+3. The pre-check now reads the whole configuration in `set` format once per run. That is one call instead of five per
+   interface, but it moves the full config to the controller, as `junos_config` already does when it filters deletes.
+4. Nothing that changes a device is verified by the builder. The read-only probes confirmed the pre-check fix and
+   the post-check commands on 10.0.0.203 and 10.0.0.59:31041. Whether Junos accepts every line of the A6 entry on
+   the EX2300 is only shown by C2: a rejected line stops the load and nothing is committed. The lab
+   (10.0.0.31:32001-32010) was down and was not used.
+5. The evaluation-only build in B2 builds the system toplevel and can take a while.
+6. The harness lives in `/tmp/opencode`. If it is gone when the build starts, I recreate it before touching the repo.
+7. The post-check commands are data now. On a platform that rejects a command still in the list, the post-check
+   task fails with the device's RPC error (as the EX2300 does for `show mpls interface`); the inventory override
+   is the fix.
+8. `rollback N` restores the whole configuration, not only this interface. If somebody else commits between this
+   run's commits and the rescue (or before you run the manual playbook), that commit is undone too. The decision
+   tree tells the operator to read `show system commit` first.
+9. The automatic rescue needs a working connection. If the controller dies, the SSH session drops or the host goes
+   unreachable after a commit, the only safety net is the Junos timer (10 minutes by default). A run that was
+   killed must be checked with `show system commit` and re-run to apply.
+10. Backup files contain the full configuration, including hashed secrets and community names. They are written
+    under `backup/` in the directory the playbook is started from (`~/github/ngeran/automation`, not a git repo,
+    nothing is ignored). Treat them like the device configuration.
+11. Which rollback ID undoes which run depends on how many commits the run and its confirming commit created. It
+    is not documented consistently for Junos (and not the same question after two pending confirmed commits), so
+    the document says "count the entries in `show system commit`"; the real mapping is read after C2.
+12. The delete and apply commits are confirmed together by one plain commit. What Junos restores when two pending
+    confirmed commits expire is assumed to be the configuration before the first one; it is not verified here.
+13. The harness proves the control flow of the rescue (which rollback number, which message, when no rollback is
+    attempted). The rollback RPC, the confirmed commits and the backup file are first exercised on the EX2300 at
+    C2; a rejected line there is rolled back by the rescue, and that path is the acceptance for AC10.

@@ -1,0 +1,20 @@
+---
+- name: Roll back a WAN interface change on Junos
+  hosts: juniper_wan
+  gather_facts: false
+  collections:
+    - junipernetworks.junos
+
+  vars_prompt:
+    - name: junos_username
+      prompt: "Enter Junos username"
+      private: false
+    - name: junos_password
+      prompt: "Enter Junos password"
+      private: true
+    - name: change_number
+      prompt: "Enter Change Number"
+      private: false
+
+  roles:
+    - junos_wan_rollback

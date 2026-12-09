@@ -1,0 +1,8 @@
+---
+- name: Apply interface description configuration
+  junipernetworks.junos.junos_config:
+    src: description.j2
+    comment: "CHANGE#{{ change_number }} Interface Descriptions Configuration"
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"

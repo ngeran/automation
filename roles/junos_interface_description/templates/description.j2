@@ -1,0 +1,14 @@
+{% for iface in juniper_interfaces %}
+{% set d = iface.description %}
+{% set carrier_field = (d.carrier ~ '/' ~ d.circuit_id) if (d.circuit_id is defined and d.circuit_id | string | length > 0 and d.circuit_id != '_') else d.carrier %}
+{% set desc_str = [
+  d.type,
+  d.remote_host,
+  d.remote_port,
+  d.speed,
+  d.burst,
+  carrier_field,
+  d.notes
+] | join('|') %}
+set interfaces {{ iface.name }} description "{{ desc_str }}"
+{% endfor %}
