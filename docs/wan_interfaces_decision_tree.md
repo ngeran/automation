@@ -93,7 +93,7 @@ flowchart TD
     d_sum -->|"no"| ok(["Exit 0: Change applied and confirmed."])
     d_sum -->|"yes"| stop_resc[/"Exit 2: Run failed; see the messages above."/]
 
-    t11a -.->|"controller killed, SSH lost or host unreachable"| ext[/"No rescue runs. Junos reverts the still-unconfirmed commits after 10 minutes."/]
+    t11a -.->|"controller killed, SSH lost or host unreachable"| ext[/"No rescue runs. Junos reverts the last unconfirmed commit after 10 minutes."/]
     t11b -.->|"controller killed, SSH lost or host unreachable"| ext
     ext --> advice["Check show system commit, then re-run the playbook to apply again"]
 ```
@@ -180,11 +180,13 @@ Every task of the block that fails goes to the rescue section below.
    of commits and one of three endings:
    - `The device is back at its configuration from before this run.` (rollback done)
    - `Junos reverts the commit(s) itself in 10 minutes; otherwise run playbooks/juniper/wan_interfaces_rollback.yml.`
-     (rollback failed; the timers of the confirmed commits are still running)
+     Then `After a delete run the timer may only undo the apply; the rollback playbook reaches the state before the
+     run.` (rollback failed; the timer of the last unconfirmed commit is still running)
    - `Nothing was committed, nothing to roll back.` (the failure came before any commit)
 
-An unreachable host does not enter the rescue section. The confirmed commits then revert by themselves after
-10 minutes; see the failure modes.
+An unreachable host does not enter the rescue section. The timer of the last unconfirmed commit then runs out
+after 10 minutes. A fresh run is undone completely; a delete + apply run is only undone back to the state after
+the delete, because the apply commit confirmed the delete commit. See the failure modes.
 
 ### 8. Summary
 
@@ -200,7 +202,7 @@ commits and either `Change applied and confirmed.` or `Run failed; see the messa
 | `delete` + `YES`, post-check passes | one per deleted interface, apply, confirming commit | Old interface configuration removed, new one active | Manual rollback playbook; count the entries. |
 | Junos rejects the `set` lines | 0, or the deletes so far (rolled back) | Configuration from before the run | Done by the rescue section. |
 | Post-check fails or a post-check command errors | Rolled back by `rollback <N>` | Configuration from before the run | Done by the rescue section; if that failed too, the timer or the manual rollback playbook. |
-| Controller killed, SSH lost or host unreachable after a commit | Unconfirmed | Change active for at most 10 minutes, then reverted by Junos | Wait, or use the manual rollback playbook; re-run to apply again. |
+| Controller killed, SSH lost or host unreachable after a commit | Unconfirmed | Change active for at most 10 minutes; Junos then reverts the last unconfirmed commit: a fresh run completely, a delete + apply run only back to the state after the delete | Wait for the timer and check `show system commit`; after a delete run use the manual rollback playbook to reach the state before the run; re-run to apply again. |
 
 ## Manual rollback
 
@@ -211,7 +213,8 @@ then runs the role `junos_wan_rollback`:
 2. `Ask for the rollback ID`: `Enter rollback ID (1-49; 0 or Enter aborts):`.
 3. `Exit when no rollback ID was given`: Enter, `0` or a non-interactive stdin ends the play without changing
    anything.
-4. `Fail if the answer is not a rollback ID`: anything but a whole number from 1 to 49 stops the play.
+4. `Fail if the answer is not a rollback ID`: anything but a whole number from 1 to 49, written without leading
+   zeros or a sign (`07`, `+2` and `-3` are rejected too), stops the play.
 5. `Roll back the device` runs `rollback <ID>` as a new commit with the comment
    `CHANGE#<number> Rollback <ID> requested by operator`.
 6. `Show the commit history again` and `Print the commit history after the rollback` show the result.
@@ -229,6 +232,7 @@ Which ID to use:
   mapping is checked against the real history after the first run on the device.
 - `rollback <ID>` restores the whole configuration from ID commits ago: a change someone else committed in between
   is undone as well.
+- An ID beyond the device's commit history makes `Roll back the device` fail; the play stops and nothing changes.
 
 ## Failure modes
 
@@ -240,13 +244,15 @@ Which ID to use:
 | Apply task fails (`Junos rejects the lines`) | The platform does not accept a line, for example `family mpls` or a `protocols` statement on an access switch. | Nothing committed for the apply; earlier deletes are rolled back by the rescue section. | Fix the inventory entry or the template; re-run. |
 | Post-check fails | The interface is mentioned in the output of a check command: a protocol is still active on it. | Rolled back by the rescue section. | Check the template's `deactivate_protocols` for that protocol. |
 | A post-check command errors | The platform does not know the command (RPC error). | Rolled back by the rescue section. | Override `junos_wan_interface_post_check_commands` for that inventory. |
-| Rollback fails | The device refused `rollback <N>`. | The confirmed commits revert themselves after 10 minutes. | If that did not happen, run the manual rollback playbook. |
-| Play dies after a commit | Controller killed, SSH lost or host unreachable: the rescue section never runs. | The confirmed commits revert themselves after 10 minutes. | Check `show system commit`; re-run the playbook to apply again. |
+| Rollback fails | The device refused `rollback <N>`. | The last unconfirmed commit reverts when its timer runs out (10 minutes); a delete made before it stays. | Run the manual rollback playbook to reach the state before the run. |
+| Play dies after a commit | Controller killed, SSH lost or host unreachable: the rescue section never runs. | The last unconfirmed commit reverts when its timer runs out (10 minutes); earlier deletes stay. | Check `show system commit`; after a delete run use the manual rollback playbook; re-run the playbook to apply again. |
+| A commit succeeds but its task result is lost | The connection dropped while the commit was running. | Nothing by itself. | `Commits made` counts one commit too few, so `rollback <N>` would stop one configuration short of the state before the run: check `show system commit` and use the manual rollback playbook with the right ID. |
+| Timer runs out between the apply and the confirming commit | The post-check took longer than the timer (10 minutes). | Junos reverts the apply; the confirming commit then has nothing left to confirm. | Not reachable in practice; re-run to apply again. |
 | Another change is committed during the run | Another administrator's commit confirms the pending confirmed commits. | Change stays. | Review `show system commit`; use the manual rollback playbook with care (it undoes everything in between). |
 
 ## Post-check commands
 
-Role default (`roles/junos_wan_interface/vars/main.yml`): `show ospf neighbor`, `show ldp neighbor`,
+Role default (`roles/junos_wan_interface/defaults/main.yml`, where an inventory can override it): `show ospf neighbor`, `show ldp neighbor`,
 `show mpls interface`, `show rsvp session`. The development inventory overrides the list with the first, second and
 fourth command because the EX2300 at 10.0.0.203 rejects `show mpls interface`. A command the device rejects is an
 RPC error and takes the rollback path, so override the list per inventory when a platform differs. The check

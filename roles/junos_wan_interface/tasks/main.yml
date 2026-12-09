@@ -205,6 +205,8 @@
              if ((junos_wan_interface_rollback_result | default({}))['changed'] | default(false))
              else ('Junos reverts the commit(s) itself in ' ~ junos_wan_interface_confirm_minutes
                    ~ ' minutes; otherwise run playbooks/juniper/wan_interfaces_rollback.yml.'
+                   ~ ' After a delete run the timer may only undo the apply; the rollback playbook'
+                   ~ ' reaches the state before the run.'
                    if (junos_wan_interface_commits_made | int > 0)
                    else 'Nothing was committed, nothing to roll back.') }}
 

@@ -9,12 +9,6 @@ wan_defaults:
     - ospf
     - rsvp
 
-junos_wan_interface_post_check_commands:
-  - show ospf neighbor
-  - show ldp neighbor
-  - show mpls interface
-  - show rsvp session
-
 junos_wan_interface_confirm_minutes: 10
 
 # Commits this run has made so far: every changed delete item plus the apply when it changed.

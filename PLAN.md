@@ -57,7 +57,9 @@ and make `junos-mcp` start again under the MCP SDK 2.x that nixpkgs now ships.
 - `roles/junos_wan_interface/tasks/main.yml` — steps A1, A3, A4, A5 (bugs 1–3, interface selection and validation),
   C1 guard, D0 (optional), D2 (backup task), D3 (block/rescue/always around delete, apply, post-check, confirm)
 - `roles/junos_wan_interface/templates/wan_interface.j2` — steps A2, A5 (leading blank line; loop limited to the selection)
-- `roles/junos_wan_interface/vars/main.yml` — steps A4 (role default list of post-check commands), D1 (confirm
+- `roles/junos_wan_interface/defaults/main.yml` — the post-check command list, moved here from `vars/main.yml`
+  by the C3 review (a role variable outranks inventory variables, so the inventory override never reached the role);
+- `roles/junos_wan_interface/vars/main.yml` — steps A4 (list lived here until C3), D1 (confirm
   minutes, commits-made variable)
 - `inventories/development/group_vars/juniper_wan.yml` — steps A4 and A6 (EX2300 override of the list; EX2300 entry)
 - `playbooks/juniper/wan_interfaces.yml` — step A5 (fourth `vars_prompt`)
@@ -546,8 +548,19 @@ Facts the design relies on (verified in the module source and on the controller)
       closed by the new task `Fail if the answer for an existing configuration was neither 'keep' nor 'delete'`;
       harness 38 checks pass on the scratch copy, lint delta still 14. Its nit (typed duplicates) is D0.2.
 
-- [ ] C3. `reviewer` subagent again on the Part D diff (role, new playbook, new role, document). Findings are
+- [x] C3. `reviewer` subagent again on the Part D diff (role, new playbook, new role, document). Findings are
       fixed and re-verified with the harness and D7.
+      Result: "fix first". Blocker: the inventory override of `junos_wan_interface_post_check_commands` was dead
+      code — the default list sat in role `vars/main.yml`, which outranks inventory group_vars, so the EX2300 would
+      have run `show mpls interface` and every run would have failed the post-check and rolled back. Fixed by moving
+      the list to the new `roles/junos_wan_interface/defaults/main.yml` (deviation from A4, which placed it in
+      `vars/main.yml`). Proof: `/tmp/opencode/precedence_test.sh` with the real inventory shows the 4-command list
+      before the fix and the 3-command dev override after it. Should-fix: the timer wording after a delete run (only
+      the apply commit is still unconfirmed, so expiry restores the post-delete state) corrected in the rescue
+      message and in the document; document nits (input rule, ID beyond the history, two failure-mode rows) applied;
+      the duplicated `rollback_id` task var left as is. Re-verified: main harness 72 checks, rollback harness 26
+      checks, `DOC-CHECK OK`, three syntax-checks, precedence test, lint delta still 22 findings of the two
+      pre-existing kinds.
 
 - [ ] C2. Final acceptance on the real device, run by you, after Part D:
   ```

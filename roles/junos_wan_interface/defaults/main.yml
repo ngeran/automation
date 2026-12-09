@@ -1,0 +1,8 @@
+---
+# Role defaults: an inventory group_vars entry can override this list. A role variable in
+# vars/main.yml ranks above inventory variables, so an override placed there never reaches the role.
+junos_wan_interface_post_check_commands:
+  - show ospf neighbor
+  - show ldp neighbor
+  - show mpls interface
+  - show rsvp session
