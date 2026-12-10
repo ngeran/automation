@@ -1,0 +1,45 @@
+---
+# Device metadata for 10.0.0.203 (EX2300): the interfaces this playbook may configure,
+# each with its IPv4 address and description. One file per device (PLAN.md, Part E).
+juniper_interfaces:
+  - name: ge-0/0/4
+    mode: wan # "wan" or "description_only"
+    description:
+      type: TEST
+      remote_host: EX2300
+      remote_port: ge-0/0/4
+      speed: 1G
+      burst: 1G
+      carrier: LAB
+      circuit_id: "0"
+      notes: LAB
+    wan:
+      unit: 0
+      ipv4_cidr: 10.247.0.4/31
+      enable_mpls_family: false
+      ospf_area: 0.0.0.0
+      deactivate_protocols: [ospf]
+  - name: ge-0/0/8
+    mode: wan # "wan" or "description_only"
+    description:
+      type: TEST
+      remote_host: EX2300
+      remote_port: ge-0/0/8
+      speed: 1G
+      burst: 1G
+      carrier: LAB
+      circuit_id: "0"
+      notes: C2-ACCEPTANCE
+    wan:
+      unit: 0
+      ipv4_cidr: 10.247.0.8/31
+      enable_mpls_family: false
+      ospf_area: 0.0.0.0
+      deactivate_protocols:
+        - ospf
+
+# The EX2300 rejects "show mpls interface"; this list overrides the role default.
+junos_wan_interface_post_check_commands:
+  - show ospf neighbor
+  - show ldp neighbor
+  - show rsvp session

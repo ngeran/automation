@@ -1,9 +1,43 @@
 ---
 - name: Configure Juniper WAN Interfaces with Pre/Post Checks
   hosts: juniper_wan
+  serial: 1
   gather_facts: false
   collections:
     - junipernetworks.junos
+
+  pre_tasks:
+    # Runs on each device before any device task. Stops the whole play while nothing has been
+    # changed: a typed name must exist in the metadata of at least one device of the group, and
+    # every interface about to be configured needs its IPv4 address in metadata.yml.
+    - name: Stop when a requested interface cannot be configured
+      ansible.builtin.fail:
+        msg: "{{ junos_wan_interface_problems | join(' ') }} Nothing was changed."
+      when: junos_wan_interface_problems | length > 0
+      vars:
+        junos_wan_interface_requested: >-
+          {{ wan_interface_selection | default('') | trim | split(',')
+             | map('trim') | select() | unique | list }}
+        junos_wan_interface_defined: >-
+          {{ groups['juniper_wan'] | map('extract', hostvars) | selectattr('juniper_interfaces', 'defined')
+             | map(attribute='juniper_interfaces') | flatten(levels=1) | map(attribute='name') | unique | list }}
+        junos_wan_interface_problems: >-
+          {%- set wanted = junos_wan_interface_requested or junos_wan_interface_defined -%}
+          {%- set missing = wanted | difference(junos_wan_interface_defined) -%}
+          {%- set out = [] -%}
+          {%- if missing | length > 0 -%}
+            {%- set _ = out.append('Not defined on any device of juniper_wan: ' ~ (missing | join(', '))
+                  ~ '. Defined: ' ~ (junos_wan_interface_defined | join(', ') if junos_wan_interface_defined else 'nothing') ~ '.') -%}
+          {%- endif -%}
+          {%- for device in groups['juniper_wan'] -%}
+            {%- for entry in hostvars[device]['juniper_interfaces'] | default([]) -%}
+              {%- if entry['name'] in wanted
+                    and ((entry['wan'] | default({}))['ipv4_cidr'] | default('') | trim | length == 0) -%}
+                {%- set _ = out.append(entry['name'] ~ ' on ' ~ device ~ ' has no wan.ipv4_cidr in metadata.yml.') -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endfor -%}
+          {{ out }}
 
   vars_prompt:
     - name: junos_username

@@ -1,6 +1,7 @@
 ---
 - name: Roll back a WAN interface change on Junos
   hosts: juniper_wan
+  serial: 1
   gather_facts: false
   collections:
     - junipernetworks.junos

@@ -314,7 +314,8 @@ ansible-playbook --syntax-check -i inventories/development/hosts.yml playbooks/j
       `/nix/store/cjv7hlv0z0mw03jvh3k33pihvjy6fqa0-nixos-system-nixos-btw-26.11.20261203.dd3cfca`). The command
       was run with `--no-link --print-out-paths` so your existing `result` symlink stayed untouched.
 
-- [ ] B3. You apply; the builder verifies the installed binary. `nixos-rebuild dry-activate` is the optional
+- [x] B3. You apply; the builder verifies the installed binary.
+      Result: `mcp_smoke_file.py --installed` → `SMOKE-OK` (server `junos`, 6 tools, router list). `nixos-rebuild dry-activate` is the optional
       no-switch test; `omni-apply` is run by you. Afterwards:
   ```
   /nix/store/vfanim259wyfsph7p50i6ghv19d3nwpx-python3-3.14.10-env/bin/python /tmp/opencode/mcp_smoke_file.py --installed
@@ -540,6 +541,107 @@ Facts the design relies on (verified in the module source and on the controller)
   repo convention (`junipernetworks.junos.*`, migration out of scope), so they stay. Nothing of another kind
   (/tmp/opencode/lint_after_proj.txt).
 
+### Part E — per-device metadata and multi-device runs (amendment 3, approved Dec 9)
+
+Your request (verbatim intent): "the ip address, the interface i.e ge-0/0/6, the interface description must be in the
+metadata.yml and the host.yml must have all the devices … we can configure one or more interfaces on one or more
+devices". Your decisions (Dec 9): one `metadata.yml` per device; physical devices only for now, the cRPD is added
+once this works; the interface IP always comes from the device's `metadata.yml`; there is no DNS, so every device is
+reached through the IP in `ansible_host`.
+
+What this changes for your last run: `ge-0/0/6` still stops the play, because no device defines it. The difference is
+that the message then lists what is defined (`ge-0/0/4, ge-0/0/8`) and that you add `ge-0/0/6` yourself — with its
+IPv4 address and description — to the switch's `metadata.yml`, without touching the playbook.
+
+New acceptance criteria
+- AC15. A typed list such as `ge-0/0/4, ge-0/0/6` configures each name on every device of `juniper_wan` whose
+  metadata defines it; Enter configures all entries of each device's metadata.
+- AC16. A device that defines none of the typed names is skipped with a message; the run continues with the next
+  device and ends with `failed=0`.
+- AC17. A name that no device defines, or a selected entry without `wan.ipv4_cidr`, stops the play before any device
+  is contacted; the message names the problem and the defined names.
+- AC18. `hosts.yml` lists every device with its IP in `ansible_host` (no name resolution anywhere) and the NETCONF
+  port; `host_vars/<device>/metadata.yml` holds that device's interfaces with IPv4 address and description.
+
+Design
+- Data: `inventories/development/host_vars/<device>/metadata.yml` holds `juniper_interfaces` (same name and schema
+  as today, so the role and the template stay) and the device's `junos_wan_interface_post_check_commands` override.
+  Inventory host_vars rank above group_vars and above role defaults, so each device sees only its own list.
+  `group_vars/juniper_wan.yml` keeps no interface data. Role expressions read `juniper_interfaces | default([])`.
+- IPv4: `wan.ipv4_cidr` is a required field of every metadata entry. The template is unchanged (it always renders the
+  address line) and nothing is prompted for it.
+- Inventory: `hosts.yml` keeps the existing host `10.0.0.203` (name = IP; it also prefixes the backup files) with
+  `ansible_host: 10.0.0.203`, `ansible_network_os: junipernetworks.junos.junos`, `ansible_connection: netconf`,
+  `ansible_port: 830`, plus a commented block showing how to add the next physical device. A device without a
+  `metadata.yml` is skipped with a message.
+- Play: `serial: 1`, so each device is asked and changed on its own. New `pre_tasks` task
+  `Stop when a requested interface cannot be configured`: runs before any role task; collects the names defined on
+  the devices of `groups['juniper_wan']` through `hostvars`; fails when a typed name is in none of them or when an
+  entry to be configured has no `wan.ipv4_cidr`. The message ends with "Nothing was changed." and lists the defined
+  names. The rollback playbook gets `serial: 1` as well, because the commit history is per device.
+- Role: `target_interfaces` = typed names that this device's metadata defines (Enter = all of them). The task
+  `Fail if a requested interface is not defined in the inventory` is replaced by
+  `Skip this device when it defines none of the requested interfaces` (debug message) and
+  `Leave this device untouched` (`meta: end_host`). Everything else stays per device as built: pre-check, keep or
+  delete, backup, confirmed commits, rollback, post-check, summary.
+- Document: the decision tree gets the per-device branch and the new task names; the manual rollback section says to
+  run it per device (`--limit <device-ip>`).
+- The Jinja for the preflight and the selection is proven on the controller with localhost scratch plays before it
+  is applied, as in D1 and D4.
+
+Steps (check commands run from the repo root; without the devShell use
+`/nix/store/q8lzg8xcxckh19zrb32c75za0bydgpcs-python3.14-ansible-core-2.21.5/bin/ansible-playbook` and set
+`ANSIBLE_COLLECTIONS_PATH=./collections:~/.ansible/collections`)
+- [x] E1. Inventory: create `inventories/development/host_vars/10.0.0.203/metadata.yml` (the two existing entries
+  moved unchanged, plus the 3-command override); `hosts.yml` spelled out per device with the commented next-device
+  block; `group_vars/juniper_wan.yml` reduced to a comment that says where the data lives.
+  Check: `ansible-inventory -i inventories/development/hosts.yml --host 10.0.0.203` shows `juniper_interfaces` with
+  `ge-0/0/4` and `ge-0/0/8` (both with `wan.ipv4_cidr`), the override, `ansible_host` and `ansible_port: 830`.
+Result: `host_vars/10.0.0.203/metadata.yml` created (ge-0/0/4 and ge-0/0/8 moved unchanged with their IPv4
+  addresses and descriptions, plus the 3-command post-check override); `group_vars/juniper_wan.yml` is a comment
+  only; `hosts.yml` explains the per-device block and carries a commented next-device example.
+  `ansible-inventory -i inventories/development/hosts.yml --host 10.0.0.203` lists both names with
+  `wan.ipv4_cidr`, the 3 commands, `ansible_host` 10.0.0.203 and port 830.
+- [x] E2. Play: `serial: 1` and the preflight task in `wan_interfaces.yml`; `serial: 1` in
+  `wan_interfaces_rollback.yml`.
+  Check: syntax-checks; scratch runs against localhost hosts: `-e wan_interface_selection=ge-0/0/6` fails in the
+  preflight with the "defined on no device" message and no role task ran; a metadata entry without `ipv4_cidr` fails
+  with the IPv4 message and no role task ran; a valid list passes the preflight.
+Result: `serial: 1` in both playbooks; the play's `pre_tasks` stop with "Nothing was changed." Scratch runs
+  (extracted `pre_tasks`, three fake local devices): `ge-0/0/9` → "Not defined on any device of juniper_wan:
+  ge-0/0/9. Defined: ge-0/0/4, ge-0/0/6.", rc 2; `ge-0/0/6` → "ge-0/0/6 on dev-a has no wan.ipv4_cidr in
+  metadata.yml.", rc 2; empty selection with an address-less entry → the IPv4 message, rc 2; `ge-0/0/4` → rc 0.
+  No role task ran in the stopping cases.
+- [x] E3. Role: selection expression and the two skip tasks; scratch harness repointed to `host_vars` (no repo
+  change).
+  Check: harness with two fake hosts (one defines `ge-0/0/4`, the other `ge-0/0/6`): typing both names applies each
+  on its device; Enter applies each device's full list; a host with no match prints the skip message and the run
+  ends with `failed=0`; the 72 + 26 existing checks still pass; the precedence test still passes.
+Result: selection is the typed names this device defines; a device defining none prints the skip message and
+  ends with `meta: end_host`. Controller harnesses: main 72 checks, rollback 26, multi-device 23 (three fake
+  devices, one without metadata: typed pair applied on the right devices, Enter applied each device's own list,
+  skipped device untouched, `failed=0`); precedence test still passes with the override from host_vars.
+- [x] E4. Document: metadata location in the inputs table, per-device branch, new task names, `--limit` note.
+  Check: `python3 /tmp/opencode/doc_check.py "$PWD"` (extended to the play's `pre_tasks` names) → `DOC-CHECK OK`.
+  Result: document updated for Part E (metadata.yml per device, serial: 1, the preflight task, the per-device
+  selection and skip tasks, outcome and failure rows, `--limit` note, Mermaid branch). `doc_check.py`, extended to
+  the play's `pre_tasks`: 20 of 20, 10 of 10 and 1 of 1 task names found, 54 Mermaid nodes declared and used,
+  `DOC-CHECK OK`. Mermaid syntax checked by eye only.
+- [ ] E5. Project checks and review: syntax-checks of the three playbooks; lint delta only of the pre-existing kinds;
+  `reviewer` subagent on the Part E diff (C4). Acceptance on the real switch is run by you (C2), after the review.
+
+Out of scope for this part
+- The cRPD (10.0.0.59:31041, `eth1…ethX`, NETCONF on the SSH port): it is added later with its own `metadata.yml`,
+  its port in `hosts.yml` and its post-check override, once the physical devices work.
+- The production inventory (`edge-mx01.example.net` is a placeholder name): it gets real IPs and metadata files
+  when a production device is onboarded.
+
+Risks
+- `serial: 1` makes the run slower by one connection per device; with one device nothing changes.
+- With several devices, Enter configures every entry of every device; type names to limit the run.
+- The scratch harness reads the interface data from the dev group_vars file today and must follow the move to
+  `host_vars` before its checks mean anything again (E3).
+
 ### Part C — review and acceptance
 
 - [x] C1. `reviewer` subagent on both diffs (`diff -ru /tmp/opencode/orig/roles roles`,
@@ -561,6 +663,12 @@ Facts the design relies on (verified in the module source and on the controller)
       the duplicated `rollback_id` task var left as is. Re-verified: main harness 72 checks, rollback harness 26
       checks, `DOC-CHECK OK`, three syntax-checks, precedence test, lint delta still 22 findings of the two
       pre-existing kinds.
+
+- [x] E1 (requested after C3). You typed `ge-0/0/4` at the prompt; it is now a second entry in
+      `inventories/development/group_vars/juniper_wan.yml` (`10.247.0.4/31`, same lab shape as `ge-0/0/8`).
+      Result: three syntax-checks OK; with `ge-0/0/4` typed the template renders only its lines; lint delta still 22.
+      Checks ran through the store binary `/nix/store/q8lzg8xcxckh19zrb32c75za0bydgpcs-python3.14-ansible-core-2.21.5/bin/ansible-playbook`
+      because this session's shell has no devShell on `PATH`.
 
 - [ ] C2. Final acceptance on the real device, run by you, after Part D:
   ```
