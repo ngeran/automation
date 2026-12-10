@@ -37,6 +37,34 @@ juniper_interfaces:
       ospf_area: 0.0.0.0
       deactivate_protocols:
         - ospf
+  # Short form: mode, circuit_id, wan.unit and wan.ospf_area fall back to the role and template defaults.
+  # The other description fields are read without a default, so they stay.
+  - name: ge-0/0/11
+    description:
+      type: TEST
+      remote_host: EX2300
+      remote_port: ge-0/0/11
+      speed: 1G
+      burst: 1G
+      carrier: LAB
+      notes: LAB
+    wan:
+      ipv4_cidr: 10.247.0.11/31
+      enable_mpls_family: false
+      deactivate_protocols: [ospf]
+  - name: ge-0/0/12
+    description:
+      type: TEST
+      remote_host: EX2300
+      remote_port: ge-0/0/12
+      speed: 1G
+      burst: 1G
+      carrier: LAB
+      notes: LAB
+    wan:
+      ipv4_cidr: 10.247.0.12/31
+      enable_mpls_family: false
+      deactivate_protocols: [ospf]
 
 # The EX2300 rejects "show mpls interface"; this list overrides the role default.
 junos_wan_interface_post_check_commands:

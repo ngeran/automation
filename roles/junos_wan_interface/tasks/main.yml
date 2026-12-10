@@ -2,17 +2,12 @@
 - name: Collect target interface names
   ansible.builtin.set_fact:
     target_interfaces: >-
-      {{ juniper_interfaces | default([]) | map(attribute='name') | list
-         if (wan_interface_selection | default('') | trim | length == 0)
-         else juniper_interfaces | default([]) | map(attribute='name') | list
-              | select('in', wan_interface_selection | split(',') | map('trim') | select() | unique | list) | list }}
+      {{ juniper_interfaces | default([]) | map(attribute='name') | list }}
 
-- name: Skip this device when it defines none of the requested interfaces
+- name: Skip this device when it defines no interfaces
   ansible.builtin.debug:
     msg: >-
-      None of the requested interfaces ({{ wan_interface_selection | split(',') | map('trim') | select() | unique | join(', ') }})
-      is defined in {{ inventory_hostname }}'s metadata.yml, so this device is left untouched.
-      Defined there: {{ juniper_interfaces | default([]) | map(attribute='name') | join(', ') | default('nothing', true) }}.
+      {{ inventory_hostname }} defines no interface in metadata.yml, so this device is left untouched.
   when: target_interfaces | length == 0
 
 - name: Leave this device untouched

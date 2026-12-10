@@ -11,13 +11,12 @@ the exact task names of the roles.
 | --- | --- | --- |
 | `junos_username`, `junos_password` | Prompts 1 and 2 | NETCONF login used by every device task. |
 | `change_number` | Prompt 3 | Ends up in every commit comment as `CHANGE#<number>`. |
-| `wan_interface_selection` | Prompt 4, default empty | Empty (Enter): every interface in `juniper_interfaces`. Otherwise the typed names, comma-separated. |
-| `juniper_interfaces` | Device metadata (`inventories/<env>/host_vars/<device>/metadata.yml`) | The interfaces this device may configure: name, description, IPv4 address (`wan.ipv4_cidr`, required), unit, OSPF area, MPLS family, deactivated protocols, optional CoS. |
+| `juniper_interfaces` | Device metadata (`inventories/<env>/host_vars/<device>/metadata.yml`) | Every interface of this device that the run configures: name, description, IPv4 address (`wan.ipv4_cidr`, required), unit, OSPF area, MPLS family, deactivated protocols, optional CoS. |
 | `wan_defaults` | Role `junos_wan_interface` (`vars/main.yml`) | Fallbacks for unit, OSPF area, MPLS family and the deactivated protocols. |
 | `junos_wan_interface_post_check_commands` | Role default, overridden in the device's metadata.yml | The `show` commands of the post-check. |
 | `junos_wan_interface_confirm_minutes` | Role `junos_wan_interface`, default 10 | Minutes until Junos reverts a commit that was not confirmed. |
 
-Any prompted value passed with `-e` skips its prompt (`-e wan_interface_selection=ge-0/0/8`).
+Any prompted value passed with `-e` skips its prompt (`-e change_number=CHG123`).
 
 ## Decision tree
 
@@ -26,17 +25,13 @@ flowchart TD
     start(["Run playbooks/juniper/wan_interfaces.yml"]) --> p_user["Prompt: Enter Junos username"]
     p_user --> p_pass["Prompt: Enter Junos password (not echoed)"]
     p_pass --> p_change["Prompt: Enter Change Number"]
-    p_change --> p_iface["Prompt: Enter interface(s) to configure (Enter = all)"]
-    p_iface --> t00["Stop when a requested interface cannot be configured"]
-    t00 --> d_pre{"A name defined on no device, or an IPv4 address missing?"}
-    d_pre -->|"yes"| stop_undef[/"Stop, exit 2: the message names the problem. No device contacted, nothing changed."/]
+    p_change --> t00["Stop when a requested interface cannot be configured"]
+    t00 --> d_pre{"An interface of the group's metadata without IPv4 address?"}
+    d_pre -->|"yes"| stop_addr[/"Stop, exit 2: the message names the interface. No device contacted, nothing changed."/]
     d_pre -->|"no"| t01["Collect target interface names"]
-    t01 --> d_sel{"Selection empty?"}
-    d_sel -->|"yes"| all["Targets: every name in this device's metadata.yml"]
-    d_sel -->|"no"| typed["Targets: the typed names this device defines"]
-    all --> t02["Skip this device when it defines none of the requested interfaces"]
-    typed --> t02
-    t02 --> d_def{"This device defines a requested interface?"}
+    t01 --> all["Targets: every name in this device's metadata.yml"]
+    all --> t02["Skip this device when it defines no interfaces"]
+    t02 --> d_def{"This device defines an interface?"}
     d_def -->|"no"| t02b["Leave this device untouched"]
     t02b --> stop_skip(["Device skipped; the next device continues"])
     d_def -->|"yes"| t03["Pre-check existing interface and protocol configurations"]
@@ -106,11 +101,11 @@ flowchart TD
 
 ### 1. Prompts
 
-The play asks four things: `Enter Junos username`, `Enter Junos password` (not echoed), `Enter Change Number` and
-`Enter interface(s) to configure (e.g. xe-0/0/1, comma-separated; press Enter for all defined in the inventory)`.
-Nothing has been read from or written to the device at this point.
+The play asks three things: `Enter Junos username`, `Enter Junos password` (not echoed) and `Enter Change Number`.
+Nothing has been read from or written to the device at this point. A run configures every interface of each device's
+metadata; there is no prompt to limit it to some of them.
 
-### 2. Per-device selection and validation
+### 2. Per-device validation
 
 The play runs with `serial: 1`: every device of `juniper_wan` is asked, checked and changed on its own, and the run
 moves to the next device when the previous one is finished (applied and confirmed, stopped by an answer, or
@@ -118,16 +113,13 @@ skipped). Each device reads its interface data from its own `metadata.yml`
 (`inventories/<env>/host_vars/<device>/metadata.yml`); `hosts.yml` lists every device with its IP in `ansible_host`.
 To run against one device only, add `--limit <device-ip>`.
 
-1. `Stop when a requested interface cannot be configured` (runs on each device before any device task). A typed
-   name that no device of the group defines, or a selected entry without `wan.ipv4_cidr`, stops the whole play with
-   `Not defined on any device of juniper_wan: <names>. Defined: <names>.` or
+1. `Stop when a requested interface cannot be configured` (runs on each device before any device task). The play
+   configures every interface of the group's metadata, so an entry without `wan.ipv4_cidr` stops the whole play with
    `<name> on <device> has no wan.ipv4_cidr in metadata.yml.`, followed by `Nothing was changed.`
-2. `Collect target interface names`. An empty selection means every name in this device's metadata. A typed
-   selection is split on commas, each name is trimmed, empty entries are dropped and duplicates are removed; the
-   device keeps the typed names that its metadata defines.
-3. `Skip this device when it defines none of the requested interfaces` prints a message naming the requested and the
-   defined names; `Leave this device untouched` then ends the play for this device only. The run continues with the
-   next device and ends with `failed=0`.
+2. `Collect target interface names`: every name in this device's metadata, in the order of `metadata.yml`.
+3. `Skip this device when it defines no interfaces` prints a message when `juniper_interfaces` is missing or empty;
+   `Leave this device untouched` then ends the play for this device only. The run continues with the next device and
+   ends with `failed=0`.
 
 ### 3. Pre-check
 
@@ -159,8 +151,8 @@ To run against one device only, add `--limit <device-ip>`.
 `backup/<host>_config.<YYYY-MM-DD@HH:MM:SS>` relative to the directory the playbook was started from. The task
 counts as `changed` because a file was written. It is a separate task from the commits because `backup: true`
 overwrites the task's `changed` flag, and the rollback counts commits by that flag. The file contains the hashed
-secrets of the device: keep it out of any repository. Paths that stopped earlier (`keep`, unknown name, invalid
-answer, missing `YES`) write no file.
+secrets of the device: keep it out of any repository. Paths that stopped earlier (`keep`, missing IPv4 address,
+invalid answer, missing `YES`) write no file.
 
 ### 6. The change, inside `Apply the change with automatic rollback`
 
@@ -169,7 +161,7 @@ Every task of the block that fails goes to the rescue section below.
 1. `Delete confirmed existing interface configurations`. For each interface confirmed with `YES`:
    `delete interfaces <name>`, committed as `commit confirmed` with a 10-minute timer and the comment
    `CHANGE#<number> Pre-clean delete <name>`. One commit per interface.
-2. `Apply WAN interface template configuration`. The template `wan_interface.j2` is rendered for the selected
+2. `Apply WAN interface template configuration`. The template `wan_interface.j2` is rendered for the target
    interfaces only (description, unit and address, MPLS family, class-of-service, then for each protocol of
    `deactivate_protocols` a `set protocols … interface` line followed by its `deactivate` line). The `set` lines are
    loaded and committed as `commit confirmed` with the comment
@@ -212,8 +204,8 @@ commits and either `Change applied and confirmed.` or `Run failed; see the messa
 
 | Path | Commits made | Device afterwards | How to undo |
 | --- | --- | --- | --- |
-| Unknown interface name or missing IPv4 address (stopped before any device task), pre-check failure, `keep`, invalid answer, missing `YES`, backup failure | 0 | Unchanged | Nothing to undo. |
-| Device defines none of the typed names | 0 | Skipped, unchanged | Nothing to undo. |
+| Missing IPv4 address (stopped before any device task), pre-check failure, `keep`, invalid answer, missing `YES`, backup failure | 0 | Unchanged | Nothing to undo. |
+| Device defines no interface | 0 | Skipped, unchanged | Nothing to undo. |
 | Fresh interface, post-check passes | apply, then the confirming commit | New configuration active, timer off | Manual rollback playbook; count the entries. |
 | `delete` + `YES`, post-check passes | one per deleted interface, apply, confirming commit | Old interface configuration removed, new one active | Manual rollback playbook; count the entries. |
 | Junos rejects the `set` lines | 0, or the deletes so far (rolled back) | Configuration from before the run | Done by the rescue section. |
@@ -256,8 +248,8 @@ Which ID to use:
 
 | What happens | Why | What the device does | What to do |
 | --- | --- | --- | --- |
-| `Not defined on any device of juniper_wan` | Typed name is in the metadata of no device. | Nothing; the play stops before any device task. | Add the interface to the `metadata.yml` of its device, with its IPv4 address, or correct the name. |
-| Device skipped (`left untouched`) | The device's metadata defines none of the typed names. | Nothing on this device. | Add the interface to that device's `metadata.yml` to configure it there next time. |
+| `<name> on <device> has no wan.ipv4_cidr in metadata.yml` | An entry of the group's metadata has no IPv4 address. | Nothing; the play stops before any device task. | Add `wan.ipv4_cidr` to the entry, or remove the entry when the interface must not be configured. |
+| Device skipped (`left untouched`) | The device's `metadata.yml` defines no interface (`juniper_interfaces` is missing or empty). | Nothing on this device. | Nothing to repair; define the interfaces in that device's `metadata.yml` to configure them there. |
 | `Answer '' … is neither 'keep' nor 'delete'` | Stdin was not a terminal, so the prompt was skipped, or the answer was mistyped. | Nothing. | Run from a terminal. |
 | `Deletion of … not confirmed with 'YES'` | Second confirmation was not exactly `YES`. | Nothing. | Nothing to repair; re-run. |
 | Apply task fails (`Junos rejects the lines`) | The platform does not accept a line, for example `family mpls` or a `protocols` statement on an access switch. | Nothing committed for the apply; earlier deletes are rolled back by the rescue section. | Fix the inventory entry or the template; re-run. |

@@ -27,10 +27,9 @@ and make `junos-mcp` start again under the MCP SDK 2.x that nixpkgs now ships.
 - [ ] AC4 The post-check fails only when the selected interface appears in the output of the configured check
       commands (role default: OSPF/LDP/MPLS/RSVP state; an inventory can override the list, and the dev EX2300
       drops `show mpls interface`); state on other interfaces passes, and no check command errors on the target.
-- [ ] AC5 New prompt `Enter interface(s) to configure (e.g. xe-0/0/1, comma-separated; press Enter for all defined
-      in the inventory)`: Enter = every interface in `juniper_interfaces` (today's behaviour); typed names = only
-      those; a name missing from `juniper_interfaces` stops the play before any device task;
-      `-e wan_interface_selection=…` skips the prompt.
+- [ ] AC5 No interface prompt (rewritten in E7): the play asks for the Junos user, the password and the change
+      number only, and a run configures every interface defined for each device; an entry without `wan.ipv4_cidr`
+      stops the play before any device task.
 - [ ] AC6 `junos-mcp` starts under mcp 2.3.0 and lists its 6 tools (`list_routers`, `get_facts`,
       `get_bgp_summary`, `get_interfaces_terse`, `get_config`, `run_op`).
 - [ ] AC7 `ansible-playbook --syntax-check` passes for both playbooks and `ansible-lint --offline` reports no new
@@ -554,12 +553,11 @@ that the message then lists what is defined (`ge-0/0/4, ge-0/0/8`) and that you 
 IPv4 address and description — to the switch's `metadata.yml`, without touching the playbook.
 
 New acceptance criteria
-- AC15. A typed list such as `ge-0/0/4, ge-0/0/6` configures each name on every device of `juniper_wan` whose
-  metadata defines it; Enter configures all entries of each device's metadata.
-- AC16. A device that defines none of the typed names is skipped with a message; the run continues with the next
-  device and ends with `failed=0`.
-- AC17. A name that no device defines, or a selected entry without `wan.ipv4_cidr`, stops the play before any device
-  is contacted; the message names the problem and the defined names.
+- AC15 (E7). A run configures all entries of each device's metadata; there is no typed list and no interface prompt.
+- AC16 (E7). A device that defines no interface is skipped with a message; the run continues with the next device
+  and ends with `failed=0`.
+- AC17 (E7). An entry without `wan.ipv4_cidr` stops the play before any device is contacted; the message names the
+  entry and its device.
 - AC18. `hosts.yml` lists every device with its IP in `ansible_host` (no name resolution anywhere) and the NETCONF
   port; `host_vars/<device>/metadata.yml` holds that device's interfaces with IPv4 address and description.
 
@@ -627,8 +625,71 @@ Result: selection is the typed names this device defines; a device defining none
   selection and skip tasks, outcome and failure rows, `--limit` note, Mermaid branch). `doc_check.py`, extended to
   the play's `pre_tasks`: 20 of 20, 10 of 10 and 1 of 1 task names found, 54 Mermaid nodes declared and used,
   `DOC-CHECK OK`. Mermaid syntax checked by eye only.
-- [ ] E5. Project checks and review: syntax-checks of the three playbooks; lint delta only of the pre-existing kinds;
+- [x] E5. Project checks and review: syntax-checks of the three playbooks; lint delta only of the pre-existing kinds;
   `reviewer` subagent on the Part E diff (C4). Acceptance on the real switch is run by you (C2), after the review.
+  Result: syntax-checks pass for the three playbooks; lint 22 findings, identical to the list before Part E (14
+  baseline + 8 of the pre-existing kinds); harnesses 72 (main) + 26 (rollback) + 23 (multi-device) checks pass;
+  `DOC-CHECK OK`; precedence test passes with the override from host_vars. Reviewer C4: "ship". Fixed: the rollback
+  role's interface loop now reads `juniper_interfaces | default([])` (a device without metadata no longer breaks the
+  manual rollback playbook); the skip message names the reason when nothing was typed. Proven: with a fake
+  `netconf` host on 127.0.0.1:1 the preflight stops with "Not defined on any device of juniper_wan" and no
+  connection attempt. Left as is (nit): the typed names are applied in metadata order.
+- [x] E6 (requested after E5). You asked for `ge-0/0/11` and `ge-0/0/12` with any IPv4 address and shorter
+  metadata; both are now entries in `inventories/development/host_vars/10.0.0.203/metadata.yml` (`10.247.0.11/31`
+  and `10.247.0.12/31`, same lab shape as `ge-0/0/8`). Nothing else in the repo changed.
+  Short form: `mode`, `description.circuit_id`, `wan.unit` and `wan.ospf_area` are left to the role and template
+  defaults. The seven description fields stay, because the template reads them without a default: an entry without
+  `speed` fails the render ("object of type 'dict' has no attribute 'speed'"), proven on this controller.
+  Check: `ansible-inventory -i inventories/development/hosts.yml --host 10.0.0.203`; syntax-checks of the three
+  playbooks; scratch run of the extracted `pre_tasks` and `Collect target interface names` tasks with the real
+  metadata file (`/tmp/opencode/gen_short_check.py`, local host, no device contact); lint delta; `doc_check.py`;
+  the three harnesses (ansible-core store path on `PATH`, pyyaml store path on `PYTHONPATH`, main harness started
+  on a scratch copy).
+  Result: the inventory lists four names with their `wan.ipv4_cidr`; three syntax-checks pass; scratch run with
+  Enter: rc 0, resolves `['ge-0/0/4', 'ge-0/0/8', 'ge-0/0/11', 'ge-0/0/12']`; with `ge-0/0/11, ge-0/0/12` typed:
+  rc 0, resolves `['ge-0/0/11', 'ge-0/0/12']` and renders only their lines (description
+  `TEST|EX2300|ge-0/0/11|1G|1G|LAB|LAB`, unit 0, area 0.0.0.0, OSPF deactivated); `ge-0/0/13` typed: rc 2, "Not
+  defined on any device of juniper_wan: ge-0/0/13. Defined: ge-0/0/4, ge-0/0/8, ge-0/0/11, ge-0/0/12."; lint 22
+  findings, identical to the list before; `DOC-CHECK OK`; harnesses 72 (main) + 26 (rollback) + 23 (multi-device)
+  checks pass. Real run (you, Dec 9 20:36, change CHG34567, Enter, `delete` and `YES` for `ge-0/0/4`, `ge-0/0/8`,
+  `ge-0/0/11`): recap `ok=12 changed=4 unreachable=0 failed=0 skipped=4 rescued=0`; all four interfaces are
+  configured, the post-check passes 12 of 12 and the change is confirmed; `Commits made: 4` (three deletes and the
+  apply). Junos accepted the `ge-0/0/12` lines: the expectation written here before the run (a load that contains
+  it is rejected, because the backup lists only ports ge-0/0/0 to ge-0/0/11 plus the two uplinks) was wrong, and a
+  configuration backup does not show which ports exist. Open after this run: whether a physical `ge-0/0/12` exists
+  (`show interfaces ge-0/0/12`, not readable in the builder session); the deprecation notices of
+  `junipernetworks.junos` in the run output (each module call is redirected to the vendored `juniper.device`
+  2.0.8; the migration is out of scope below); a third backup file under `roles/junos_wan_interface/backup/`,
+  untracked and not ignored; `ge-0/0/4` and `ge-0/0/11` lost `family ethernet-switching` with the confirmed
+  delete and are now layer-3 ports. `interface_descriptions.yml` has no preflight and renders all four entries.
+  Reviewer on this diff: "ship"; its nit (the comment named only the role defaults) is fixed; checks re-run with
+  the same results.
+- [x] E7 (requested after E6). You wrote that the prompt `Enter interface(s) to configure (e.g. xe-0/0/1,
+  comma-separated; press Enter for all defined in the inventory)` is not needed; your choice: "remove it, rest
+  unchanged". The prompt is gone from `playbooks/juniper/wan_interfaces.yml`: the play asks for the Junos user, the
+  password and the change number only, and a run configures every interface defined for each device.
+  `Collect target interface names` takes every name of `juniper_interfaces`; the skip task is renamed `Skip this
+  device when it defines no interfaces` (message: "<device> defines no interface in metadata.yml, so this device is
+  left untouched."). The preflight task keeps its name and stays for its second check, the IPv4 address: every entry
+  about to be configured needs `wan.ipv4_cidr`, and without that check a bad entry would fail at the apply, after
+  confirmed deletes were committed and rolled back. The unknown-name check and the typed-name messages are gone.
+  `docs/wan_interfaces_decision_tree.md` follows (three prompts, input row removed, flow and failure modes updated);
+  AC5, AC15 to AC17 and the "type names to limit the run" risk below are rewritten; the typed-name results of the
+  earlier steps stay as written (history). A run can now only be narrowed with `--limit`, by device. `keep` still
+  ends the run for that device, so one new entry next to configured ones needs `delete` and `YES` for all configured
+  ones (your decision).
+  Check: syntax-checks of the three playbooks; `/tmp/opencode/e7_run.sh` (real playbook on a scratch copy, role tasks
+  stubbed: exactly three prompts, stale `-e wan_interface_selection=…` ignored, entry without address stops before
+  any device task); the three harnesses (main one started on a scratch copy; scenarios 3 and 4 and the multi-device
+  harness rewritten for the new behaviour); scratch run with the real dev metadata (`gen_short_check.py`); lint
+  delta; `doc_check.py`.
+  Result: three syntax-checks pass; E7 script 24 checks pass (pty run: 3 answers sent, 0 interface prompt lines,
+  "dev-c defines no interface in metadata.yml, so this device is left untouched.", `failed=0`; entry without
+  address: rc 2, "ge-0/0/9 on dev-d has no wan.ipv4_cidr in metadata.yml. Nothing was changed."); harnesses 72 (main)
+  + 26 (rollback) + 10 (multi-device; was 23 with the typed variants) checks pass; real dev metadata: an empty and a
+  stale `ge-0/0/11` selection both resolve `['ge-0/0/4', 'ge-0/0/8', 'ge-0/0/11', 'ge-0/0/12']` and render 16
+  lines; lint 22 findings, identical to the list before; `DOC-CHECK OK` (51 Mermaid nodes declared, 51 used).
+  Nothing was run on the switch.
 
 Out of scope for this part
 - The cRPD (10.0.0.59:31041, `eth1…ethX`, NETCONF on the SSH port): it is added later with its own `metadata.yml`,
@@ -638,7 +699,7 @@ Out of scope for this part
 
 Risks
 - `serial: 1` makes the run slower by one connection per device; with one device nothing changes.
-- With several devices, Enter configures every entry of every device; type names to limit the run.
+- With several devices, a run configures every entry of every device; only `--limit` narrows it, by device (E7).
 - The scratch harness reads the interface data from the dev group_vars file today and must follow the move to
   `host_vars` before its checks mean anything again (E3).
 
@@ -670,7 +731,7 @@ Risks
       Checks ran through the store binary `/nix/store/q8lzg8xcxckh19zrb32c75za0bydgpcs-python3.14-ansible-core-2.21.5/bin/ansible-playbook`
       because this session's shell has no devShell on `PATH`.
 
-- [ ] C2. Final acceptance on the real device, run by you, after Part D:
+- [x] C2. Final acceptance on the real device, run by you, after Part D:
   ```
   ansible-playbook -i inventories/development/hosts.yml playbooks/juniper/wan_interfaces.yml
   ```
@@ -679,6 +740,11 @@ Risks
   (`changed=3`: backup, apply, confirm — `4` after a confirmed delete; after `keep` it stops with `changed=0`).
   Afterwards the builder reads `show system commit` with the read-only probe to fix the rollback-ID mapping in the
   document.
+  Result (Dec 9): passed on 10.0.0.203 with `ge-0/0/8`, answers `delete` and `YES`, change CHG345678: recap
+  `ok=12 changed=4 unreachable=0 failed=0 rescued=0`. Backup file, confirmed delete and apply, post-check (three
+  checks) and the confirming commit all ran for real. Two follow-ups: the backup is written under
+  `roles/junos_wan_interface/backup/` (untracked, holds hashed secrets — must be git-ignored), and the rollback-ID
+  mapping in the decision tree is still to be read from `show system commit`.
 
 ## Tests / verification
 - Controller harness (`/tmp/opencode/run_flow_tests.sh`): runs the real `tasks/main.yml` with only the device
