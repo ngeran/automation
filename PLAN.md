@@ -24,7 +24,7 @@ and make `junos-mcp` start again under the MCP SDK 2.x that nixpkgs now ships.
       anything else stops the play. No more `global flags not at the start of the expression`.
 - [ ] AC3 The rendered `wan_interface.j2` starts with `set interfaces <name> description …`, so `junos_config`
       loads it in set format.
-- [ ] AC4 The post-check fails only when the selected interface appears in the output of the configured check
+- [ ] AC4 The post-check fails only when the target interface appears in the output of the configured check
       commands (role default: OSPF/LDP/MPLS/RSVP state; an inventory can override the list, and the dev EX2300
       drops `show mpls interface`); state on other interfaces passes, and no check command errors on the target.
 - [ ] AC5 No interface prompt (rewritten in E7): the play asks for the Junos user, the password and the change
@@ -679,17 +679,24 @@ Result: selection is the typed names this device defines; a device defining none
   ends the run for that device, so one new entry next to configured ones needs `delete` and `YES` for all configured
   ones (your decision).
   Check: syntax-checks of the three playbooks; `/tmp/opencode/e7_run.sh` (real playbook on a scratch copy, role tasks
-  stubbed: exactly three prompts, stale `-e wan_interface_selection=…` ignored, entry without address stops before
-  any device task); the three harnesses (main one started on a scratch copy; scenarios 3 and 4 and the multi-device
-  harness rewritten for the new behaviour); scratch run with the real dev metadata (`gen_short_check.py`); lint
-  delta; `doc_check.py`.
-  Result: three syntax-checks pass; E7 script 24 checks pass (pty run: 3 answers sent, 0 interface prompt lines,
+  stubbed: exactly three prompts, stale `-e wan_interface_selection=…` ignored, an entry without or with a null
+  address stops before any device task); the three harnesses (main one started on a scratch copy; scenarios 3 and 4
+  and the multi-device harness rewritten for the new behaviour); scratch run with the real dev metadata
+  (`gen_short_check.py`); lint delta; `doc_check.py`.
+  Result: three syntax-checks pass; E7 script 27 checks pass (pty run: 3 answers sent, 0 interface prompt lines,
   "dev-c defines no interface in metadata.yml, so this device is left untouched.", `failed=0`; entry without
-  address: rc 2, "ge-0/0/9 on dev-d has no wan.ipv4_cidr in metadata.yml. Nothing was changed."); harnesses 72 (main)
-  + 26 (rollback) + 10 (multi-device; was 23 with the typed variants) checks pass; real dev metadata: an empty and a
-  stale `ge-0/0/11` selection both resolve `['ge-0/0/4', 'ge-0/0/8', 'ge-0/0/11', 'ge-0/0/12']` and render 16
-  lines; lint 22 findings, identical to the list before; `DOC-CHECK OK` (51 Mermaid nodes declared, 51 used).
-  Nothing was run on the switch.
+  address: rc 2, "ge-0/0/9 on dev-d has no wan.ipv4_cidr in metadata.yml. Nothing was changed."; entry with a null
+  address: the same stop for its entry, rc 2); harnesses 72 (main) + 26 (rollback) + 10 (multi-device; was 23 with
+  the typed variants) checks pass; real dev metadata: an empty and a stale `ge-0/0/11` selection both resolve
+  `['ge-0/0/4', 'ge-0/0/8', 'ge-0/0/11', 'ge-0/0/12']` and render 16 configuration lines; lint 22 findings,
+  identical to the list before; `DOC-CHECK OK` (51 Mermaid nodes declared, 51 used). Nothing was run on the switch.
+  Reviewer on this diff: "ship"; two nits, both fixed after your commit 60f5640, so they are not in it. AC4 says
+  "target interface" instead of "selected interface". The address check let a null `wan.ipv4_cidr` (`ipv4_cidr:`
+  left empty) through: reproduced with the real playbook (rc 0, apply reached), because `default('')` replaces
+  only an undefined value. The filter is now `default('', true)` and the same run stops at the preflight (rc 2,
+  "ge-0/0/7 on dev-e has no wan.ipv4_cidr in metadata.yml. Nothing was changed."). Every check above was re-run
+  after the fix with the same result. Note: that commit also put three more device backups under
+  `roles/junos_wan_interface/backup/` into git.
 
 Out of scope for this part
 - The cRPD (10.0.0.59:31041, `eth1…ethX`, NETCONF on the SSH port): it is added later with its own `metadata.yml`,
@@ -702,6 +709,94 @@ Risks
 - With several devices, a run configures every entry of every device; only `--limit` narrows it, by device (E7).
 - The scratch harness reads the interface data from the dev group_vars file today and must follow the move to
   `host_vars` before its checks mean anything again (E3).
+
+### Part F — verify and report by the switch state (amendment 4, approved Dec 10)
+
+Your request (verbatim intent): "can we improve it even better ? what about a rollback in case of an error , what
+about pre and post verification and diff after a succesfull or failed run". Your decision (Dec 10): "OK" to the
+proposal. Its three questions were not answered, so the defaults apply: a down link is reported and does not fail the
+run (the lab switch has nothing plugged in), the backup files and a `.gitignore` stay out of this part (a separate
+decision), and the step order is kept.
+
+Why: the role already rolls back, checks and summarizes, but it trusts its own task results. On Dec 10 at 16:35 every
+delete item ended with `changed: false` while the `finally` unlock reported "Configuration database is not open", so
+the rescue printed "Commits made: 0. Nothing was committed, nothing to roll back." without knowing it. The post-check
+prints the applied configuration but never compares it with the template.
+
+New acceptance criteria
+- AC19 (F2). The rescue counts this run's commits in the switch's commit history, never in task results. "Nothing was
+  committed" is printed only when the history shows no commit since the run started.
+- AC20 (F2). The automatic rollback runs only when every commit since the run started carries this run's `CHANGE#`
+  tag (the run's own confirming commit excepted). Otherwise nothing is rolled back, and the message lists those
+  commits and names `show system commit` and `playbooks/juniper/wan_interfaces_rollback.yml`.
+- AC21 (F5). Before the first prompt, a dry run (the template loaded in check mode and discarded, nothing committed)
+  shows what the template would change on the switch. A line the switch rejects stops the run before any commit.
+- AC22 (F5). A target interface the switch does not have stops the run before any change.
+- AC23 (F4). After the apply, the template loaded again in check mode must report no difference; otherwise the run
+  fails and the rescue rolls it back.
+- AC24 (F3). Every exit from the change block (success, failure, rollback) prints, against the configuration read
+  right before the change: the lines added and removed for each target interface, the number of other changed lines
+  (count only; the full configuration holds hashed secrets), this run's commits and the link state of each target.
+- AC25 (F3). After a rollback the report says whether the configuration equals the state before the run.
+- AC26 (F6). Syntax-checks, lint delta, harness and document check pass; one real run on 10.0.0.203 by you.
+
+Design
+- One source of truth. The template is the desired state, and the switch is asked three times: before the change
+  (desired against current: the dry run), after the change (desired against actual: the check-mode re-apply) and at
+  the end (configuration before the run against now: the report).
+- Commit history. `junos_command` reads `show system commit`. An entry is identified by its date-time: the sequence
+  number is renumbered on every commit, and the history is capped at 50 entries. F1 reads the real text, XML and
+  JSON forms and fixes which one the role parses.
+- Marker. Right before the change block the role stores the date-time of the newest entry
+  (`junos_wan_interface_commit_marker`). The same read stops the run when that entry says `commit confirmed,
+  rollback in`: a confirmed commit of another session is pending, and the first commit of this run would make it
+  permanent.
+- `junos_wan_interface_commits_made` (`vars/main.yml`) no longer counts `changed` task results. It counts the
+  history entries newer than the marker whose comment carries `CHANGE#<change number>`; the history reads before
+  the confirming commit, in the rescue and in the `always` section each refresh that list.
+- Rescue. The depth of the rollback is the number of entries newer than the marker. The rollback runs only when
+  every one of them carries this run's tag, or when the only untagged one is the newest and the failed task is the
+  confirming commit (it is committed without a comment). A commit of somebody else: no rollback; the history is
+  printed with the timer sentence and the manual playbook. History unreadable: no rollback attempt, and the message
+  says so. Zero entries: "The switch's commit history shows no commit from this run."
+- Report. The configuration is read right before the block (the pre-check read predates the prompts) and again in
+  the `always` section. The report is the difference of the two line sets: per target interface the added and
+  removed lines (the same two patterns as the parse task), every other changed line counted only. After a rollback
+  it states "identical to the configuration before the run" or the number of lines that differ. `show interfaces
+  terse` gives the admin and link state of each target.
+- Dry run and re-apply. `junos_config` with `src`, `check_mode: true` and `diff: true`: lock, load, validate,
+  compare, discard, unlock. `diff: true` makes the default callback print the switch's own comparison, so no
+  debug task repeats it.
+- Exits before the change block (dry run rejected, port missing, pending commit of another session, prompt guards)
+  print no report; their messages state that nothing was changed.
+
+Steps (check commands run from the repo root; without the devShell use
+`/nix/store/q8lzg8xcxckh19zrb32c75za0bydgpcs-python3.14-ansible-core-2.21.5/bin/ansible-playbook` and set
+`ANSIBLE_COLLECTIONS_PATH=./collections:~/.ansible/collections`)
+- [ ] F1. Read-only probe on 10.0.0.203, run by you: `/tmp/nix-shell.wkKS6o/opencode/wan_probe.yml`. It reads the
+  commit history as text, XML and JSON, `show interfaces terse`, the configuration sessions and the configuration
+  twice (around two check-mode loads), and ends with a check-mode load of one rejected line. Nothing is committed.
+  Check: `wan_probe.log` shows the entry format with the `CHANGE#` comments, the ports of the switch, an empty
+  difference between the two configuration reads and no new entry in the history.
+- [ ] F2. Truthful rollback: `vars/main.yml` (`junos_wan_interface_commits_made` from the history), marker read and
+  pending-commit stop before the backup, history read before the confirming commit, history read and rollback
+  condition in the rescue, reworked failure message.
+  Check: syntax-check; harness: a delete item that ends `changed: false` while the history shows its commit rolls
+  back 1; `rollback2`, `rollback1` and `rollbackfail` keep passing; a foreign commit gets no rollback; an
+  unreadable history gets no rollback attempt.
+- [ ] F3. End-of-run report: configuration read before the block, configuration and state reads in the `always`
+  section, report tasks, summary.
+  Check: syntax-check; harness: a successful run prints the per-interface lines and the count; a rolled-back run
+  prints "identical to the configuration before the run".
+- [ ] F4. Post-verification: check-mode re-apply of the template and the task that fails on a difference.
+  Check: syntax-check; harness: a reported difference fails the run and rolls it back; no difference passes.
+- [ ] F5. Pre-flight: port check and dry run, both before the first prompt.
+  Check: syntax-check; harness: a target missing from `show interfaces terse` and a failed dry run each stop before
+  the first prompt; neither reaches the backup task.
+- [ ] F6. Document, lint delta, full harness, `reviewer` subagent on the diff; then your runs on 10.0.0.203: the
+  normal run, and one run with a wrong metadata value that must stop at the dry run with nothing committed.
+  Check: `python3 /tmp/opencode/doc_check.py "$PWD"`, `/tmp/opencode/run_flow_tests.sh "$PWD"`,
+  `/tmp/opencode/run_rollback_tests.sh "$PWD"`, lint delta, recap of the two real runs.
 
 ### Part C — review and acceptance
 
@@ -763,6 +858,9 @@ Risks
   command list; the apply step is only proven by C2.
 - junos-mcp: stdio client against the edited `server.py` (B1), NixOS evaluation-only build (B2), installed binary
   after `omni-apply` (B3). Test without switching: `nixos-rebuild dry-activate` (yours).
+- Part F extends the same harness: history, configuration and `show interfaces terse` fixtures for the new reads
+  (AC19, AC20, AC24, AC25: the commit the task results do not show, the foreign commit, the unreadable history,
+  the rolled-back run). The check-mode loads are first exercised on the EX2300 by F1 and F6.
 - Not covered by the builder: any command that changes a device. C2 is the proof on 10.0.0.203.
 
 ## Out of scope
@@ -775,6 +873,8 @@ Risks
 - Rollback for `playbooks/juniper/interface_descriptions.yml`, `commit check`/`check_commit` (a `commit check`
   during a confirmed-commit timer confirms the pending change on recent Junos), handling unreachable hosts inside
   the role (the timer covers it; proven that `rescue` is not entered).
+- Failing the run on a link that stays down (reported only), saving the report to a file, and the backup files
+  and `.gitignore` (a separate decision).
 
 ## Risks / open questions
 1. Closed by the probes: on both Junos versions an operational command without output returns a childless reply
@@ -812,3 +912,12 @@ Risks
 13. The harness proves the control flow of the rescue (which rollback number, which message, when no rollback is
     attempted). The rollback RPC, the confirmed commits and the backup file are first exercised on the EX2300 at
     C2; a rejected line there is rolled back by the rescue, and that path is the acceptance for AC10.
+14. The pending-commit marker (`commit confirmed, rollback in` in the first line of `show system commit`) comes from
+    the Junos documentation. F1 cannot produce a pending commit, so the first real run that meets one (or a manual
+    `commit confirmed 1`, yours) is the proof.
+15. ansible.netcommon deprecates templates handed to a module through `src` (removal 2028-01-01). The apply task
+    already does this; the dry run and the re-apply do the same.
+16. The rescue and the report read the switch. When those reads fail, the message says that the history could not
+    be read, nothing is rolled back, and the Junos timer remains the safety net (risk 9).
+17. A rejected dry-run load can leave the lines before the rejected one in the session's private candidate. They
+    are never committed, and the next run opens a new session.

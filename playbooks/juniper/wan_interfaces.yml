@@ -19,7 +19,7 @@
           {%- set out = [] -%}
           {%- for device in groups['juniper_wan'] -%}
             {%- for entry in hostvars[device]['juniper_interfaces'] | default([]) -%}
-              {%- if (entry['wan'] | default({}))['ipv4_cidr'] | default('') | trim | length == 0 -%}
+              {%- if (entry['wan'] | default({}))['ipv4_cidr'] | default('', true) | trim | length == 0 -%}
                 {%- set _ = out.append(entry['name'] ~ ' on ' ~ device ~ ' has no wan.ipv4_cidr in metadata.yml.') -%}
               {%- endif -%}
             {%- endfor -%}

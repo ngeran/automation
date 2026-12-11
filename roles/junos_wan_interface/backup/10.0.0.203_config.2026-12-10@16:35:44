@@ -1,0 +1,351 @@
+set version 25.2R2-S1.5
+set groups basic system host-name EX2300-C-12P
+set groups basic system root-authentication encrypted-password "$6$qzSriCpP$UormjlggiZXTK7e0h44CUeyhyozdHsz5K7iaW04G3SaSDFWybEk8pChJonvYgr1I/yeiXdwslDudOTpvx9eOV/"
+set groups basic system login class RO-CLASS idle-timeout 10
+set groups basic system login class RO-CLASS permissions secret
+set groups basic system login class RO-CLASS permissions system
+set groups basic system login class RO-CLASS permissions view
+set groups basic system login class RO-CLASS permissions view-configuration
+set groups basic system login class RW-CLASS idle-timeout 10
+set groups basic system login class RW-CLASS permissions all
+set groups basic system login user admin uid 2000
+set groups basic system login user admin class super-user
+set groups basic system login user admin authentication encrypted-password "$6$2OlXlKjx$W6jkjf7grWmrFZOwMJy8CxASEDL8p9lazZszqVlsQUSK6J/OHjhyo5hIqrjje83p/raakpruSLdUXI6rGyKMc/"
+set groups basic system login user JUNOS-RO uid 2111
+set groups basic system login user JUNOS-RO class RO-CLASS
+set groups basic system login user JUNOS-RW uid 2101
+set groups basic system login user JUNOS-RW class RW-CLASS
+set groups basic system login password format sha512
+set groups basic system login message "================================WARNING=================================\n\n This system is for the use of authorized users only. Individuals using\n this computer without authority or in excess of teir authority, are\n subject to having all of their activities on this system monitored and\n recorded by system personnel.\n\n In the course of monitoring individuals improperly using the system,\n or in the course of systemmaintenance, the activities of authorized\n users may also be monitored.\n\n Anyone using this system expressly consents toence of such monitoring\n to law enforcement officials.\n\n======================================================================"
+set groups basic system services netconf ssh
+set groups basic system services ssh protocol-version v2
+set groups basic system services ssh sftp-server
+set groups basic system services ssh ciphers aes256-ctr
+set groups basic system services ssh ciphers aes128-ctr
+set groups basic system services ssh ciphers aes192-ctr
+set groups basic system services ssh macs hmac-sha2-256
+set groups basic system services ssh macs hmac-sha2-512
+set groups basic system domain-name webvector.com
+set groups basic system time-zone America/New_York
+set groups basic system management-instance
+set groups basic system authentication-order password
+set groups basic system authentication-order tacplus
+set groups basic system name-server 192.175.207.136
+set groups basic system tacplus-server 10.139.8.8 routing-instance mgmt_junos
+set groups basic system tacplus-server 10.139.8.8 secret "$9$C/bbtIE8L7Y2an/MXNbg4GDikTFtpBIRSJG.fQ3tpM8X7VYZGikm5go69CtRENdbwaZ5TF39pev87VbaJ69CtpByrK8X-Srw24oDjPfT3nCp0IyrvRhgaJUmP/CtpOIEcleMLO1Lx"
+set groups basic system tacplus-server 10.139.8.8 single-connection
+set groups basic system tacplus-server 10.39.8.8 routing-instance mgmt_junos
+set groups basic system tacplus-server 10.39.8.8 secret "$9$vZUW-VUDk5Q3evxdVsZGzFnCORvWXdwYuOlvWLdVaJGDqfpu1SlKxNHqf53n/9ApBRev8NdwX7b2oaiHtu0OhSXx-VwgjH/Ctu1I7NdbsgJGjkmT-VTzF/puIRhyeWVbYZUjP50I"
+set groups basic system tacplus-server 10.39.8.8 single-connection
+set groups basic system accounting events change-log
+set groups basic system accounting events interactive-commands
+set groups basic system accounting events login
+set groups basic system accounting destination tacplus server 10.139.8.8 routing-instance mgmt_junos
+set groups basic system accounting destination tacplus server 10.39.8.8 routing-instance mgmt_junos
+set groups basic system syslog user * any emergency
+set groups basic system syslog host 10.88.1.48 any notice
+set groups basic system syslog host 10.88.1.48 interactive-commands any
+set groups basic system syslog host 10.88.1.48 explicit-priority
+set groups basic system syslog file interactive-commands interactive-commands any
+set groups basic system syslog file messages any notice
+set groups basic system syslog file messages authorization info
+set groups basic system syslog file messages daemon info
+set groups basic system syslog file messages allow-duplicates
+set groups basic system ntp server 10.184.128.6 routing-instance mgmt_junos
+set groups basic system ntp server 10.184.128.7 routing-instance mgmt_junos
+set groups basic system ntp server 10.84.128.6 prefer
+set groups basic system ntp server 10.84.128.6 routing-instance mgmt_junos
+set groups basic system ntp server 10.84.128.7 routing-instance mgmt_junos
+set groups basic system ntp server 10.84.128.8 routing-instance mgmt_junos
+set groups basic system ntp server 10.184.128.8 routing-instance mgmt_junos
+set groups basic chassis aggregated-devices ethernet device-count 1
+set groups basic snmp location "SP1-NY4 Cage:07015 Rack:107 RU:45 SN:XM3623080079 Platform:ACX5445-M"
+set groups basic snmp contact "Hotline: 610-669-5777 e-mail:noc@vanguard.com"
+set groups basic snmp client-list VG-SERVERS 10.84.8.11/32
+set groups basic snmp client-list VG-SERVERS 10.184.8.11/32
+set groups basic snmp client-list VG-SERVERS 192.175.148.0/25
+set groups basic snmp client-list VG-SERVERS 10.43.111.0/24
+set groups basic snmp client-list VG-SERVERS 10.44.3.0/24
+set groups basic snmp client-list VG-SERVERS 10.43.21.0/24
+set groups basic snmp client-list VG-SERVERS 10.44.21.0/24
+set groups basic snmp client-list VG-SERVERS 10.74.4.0/24
+set groups basic snmp client-list VG-SERVERS 10.172.40.0/23
+set groups basic snmp client-list VG-SERVERS 10.9.40.0/23
+set groups basic snmp client-list VG-SERVERS 10.109.40.0/23
+set groups basic snmp client-list VG-SERVERS 10.83.40.22/32
+set groups basic snmp client-list VG-SERVERS 10.83.40.23/32
+set groups basic snmp client-list VG-SERVERS 10.83.40.28/32
+set groups basic snmp client-list VG-SERVERS 10.183.40.20/32
+set groups basic snmp client-list VG-SERVERS 10.83.40.0/23
+set groups basic snmp client-list VG-SERVERS 10.83.40.11/32
+set groups basic snmp client-list VG-SERVERS 10.83.40.12/32
+set groups basic snmp client-list VG-SERVERS 10.83.40.13/32
+set groups basic snmp client-list VG-SERVERS 10.83.40.14/32
+set groups basic snmp client-list VG-SERVERS 10.183.40.0/23
+set groups basic snmp client-list VG-SERVERS 10.183.40.11/32
+set groups basic snmp client-list VG-SERVERS 10.183.40.12/32
+set groups basic snmp client-list VG-SERVERS 10.183.40.13/32
+set groups basic snmp client-list VG-SERVERS 10.183.40.14/32
+set groups basic snmp client-list VG-SERVERS 10.157.194.0/25
+set groups basic snmp client-list VG-SERVERS 10.157.216.0/24
+set groups basic snmp client-list VG-SERVERS 10.157.217.0/25
+set groups basic snmp client-list VG-SERVERS 10.219.12.0/24
+set groups basic snmp client-list VG-SERVERS 10.251.158.0/23
+set groups basic snmp client-list VG-SERVERS 10.251.18.0/23
+set groups basic snmp community P3nKn1fe authorization read-only
+set groups basic snmp community P3nKn1fe client-list-name VG-SERVERS
+set groups basic snmp community P3nKn1fe routing-instance mgmt_junos client-list-name VG-SERVERS
+set groups basic snmp trap-group Je77i5on version v2
+set groups basic snmp trap-group Je77i5on categories authentication
+set groups basic snmp trap-group Je77i5on categories chassis
+set groups basic snmp trap-group Je77i5on categories link
+set groups basic snmp trap-group Je77i5on categories routing
+set groups basic snmp trap-group Je77i5on categories startup
+set groups basic snmp trap-group Je77i5on categories configuration
+set groups basic snmp trap-group Je77i5on categories services
+set groups basic snmp trap-group Je77i5on targets 10.83.40.22
+set groups basic snmp trap-group P3nKn1fe version v2
+set groups basic snmp trap-group P3nKn1fe categories authentication
+set groups basic snmp trap-group P3nKn1fe categories chassis
+set groups basic snmp trap-group P3nKn1fe categories link
+set groups basic snmp trap-group P3nKn1fe categories routing
+set groups basic snmp trap-group P3nKn1fe categories startup
+set groups basic snmp trap-group P3nKn1fe categories configuration
+set groups basic snmp trap-group P3nKn1fe categories services
+set groups basic snmp trap-group P3nKn1fe targets 10.157.216.160
+set groups basic snmp trap-group autentication-traps version v2
+set groups basic snmp trap-group autentication-traps categories authentication
+set groups basic snmp routing-instance-access
+set groups basic routing-options forwarding-table export Per-Flow-Load-Balance
+set groups basic routing-options forwarding-table ecmp-fast-reroute
+set groups MTU interfaces <xe-*> mtu 9192
+set groups MTU interfaces <ae*> mtu 9192
+set groups MTU interfaces <et-*> mtu 9192
+set groups BGP protocols bgp group <*> mtu-discovery
+set groups BGP protocols bgp group <*> log-updown
+set groups BGP protocols bgp group <*> graceful-restart
+set groups BGP protocols bgp group <*> multipath
+set groups BGP protocols bgp bgp-error-tolerance malformed-update-log-interval 10
+set groups BGP protocols bgp bgp-error-tolerance malformed-route-limit 5
+set groups LACP interfaces <ae*> aggregated-ether-options lacp active
+set groups LACP interfaces <ae*> aggregated-ether-options lacp periodic fast
+set groups LLDP protocols lldp ptopo-configuration-trap-interval 600
+set groups LLDP protocols lldp ptopo-configuration-maximum-hold-time 2400
+set groups LLDP protocols lldp lldp-configuration-notification-interval 600
+set groups LLDP protocols lldp port-id-subtype interface-name
+set groups LLDP protocols lldp port-description-type interface-alias
+set groups LLDP protocols lldp neighbour-port-info-display port-id
+set groups LLDP protocols lldp interface fxp0 disable
+set groups OSPF protocols ospf area 0.0.0.0 interface <*> interface-type p2p
+set groups OSPF protocols ospf area 0.0.0.0 interface <*> link-protection
+set groups OSPF protocols ospf area 0.0.0.0 interface <*> bfd-liveness-detection minimum-interval 300
+set groups OSPF protocols ospf area 0.0.0.0 interface <*> bfd-liveness-detection multiplier 3
+set groups OSPF protocols ospf area 0.0.0.0 interface lo0.0 passive
+set apply-groups basic
+set chassis redundancy graceful-switchover
+set interfaces ge-0/0/0 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/1 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/2 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/3 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/4 description "TEST|EX2300|ge-0/0/4|1G|1G|LAB/0|LAB"
+set interfaces ge-0/0/4 unit 0 family inet address 10.247.0.4/31
+set interfaces ge-0/0/5 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/6 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/7 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/8 description "TEST|EX2300|ge-0/0/8|1G|1G|LAB/0|C2-ACCEPTANCE"
+set interfaces ge-0/0/8 unit 0 family inet address 10.247.0.8/31
+set interfaces ge-0/0/9 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/10 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/0/11 description "TEST|EX2300|ge-0/0/11|1G|1G|LAB|LAB"
+set interfaces ge-0/0/11 unit 0 family inet address 10.247.0.11/31
+set interfaces ge-0/0/12 description "TEST|EX2300|ge-0/0/12|1G|1G|LAB|LAB"
+set interfaces ge-0/0/12 unit 0 family inet address 10.247.0.12/31
+set interfaces ge-0/1/0 unit 0 family ethernet-switching storm-control default
+set interfaces xe-0/1/0 unit 0 family ethernet-switching storm-control default
+set interfaces ge-0/1/1 unit 0 family ethernet-switching storm-control default
+set interfaces xe-0/1/1 unit 0 family ethernet-switching storm-control default
+set interfaces irb unit 0 family inet dhcp vendor-id Juniper-ex2300-c-12p-HV0218250144
+set interfaces irb unit 0 family inet6 dhcpv6-client client-type stateful
+set interfaces irb unit 0 family inet6 dhcpv6-client client-ia-type ia-na
+set interfaces irb unit 0 family inet6 dhcpv6-client client-identifier duid-type duid-ll
+set interfaces irb unit 0 family inet6 dhcpv6-client vendor-id Juniper:ex2300-c-12p:HV0218250144
+set interfaces lo0 description "LOOPBACK|SP1DCI107BJEX01-B2B|ROUTER-ID"
+set interfaces lo0 unit 0 family inet filter input PROTECT-RE
+deactivate interfaces lo0 unit 0 family inet filter
+set interfaces lo0 unit 0 family inet address 10.100.241.29/32 primary
+set interfaces lo0 unit 0 family inet address 10.100.241.29/32 preferred
+set interfaces vme unit 0 family inet address 10.0.0.203/24
+set forwarding-options storm-control-profiles default all
+set policy-options prefix-list BGP-NEIGHBORS apply-path "protocols bgp group <*> neighbor <*>"
+set policy-options prefix-list CONTROL-ACCESS 10.44.9.40/32
+set policy-options prefix-list CONTROL-ACCESS 10.83.0.0/21
+set policy-options prefix-list CONTROL-ACCESS 10.83.40.0/23
+set policy-options prefix-list CONTROL-ACCESS 10.83.40.15/32
+set policy-options prefix-list CONTROL-ACCESS 10.83.40.135/32
+set policy-options prefix-list CONTROL-ACCESS 10.83.61.0/24
+set policy-options prefix-list CONTROL-ACCESS 10.131.128.0/20
+set policy-options prefix-list CONTROL-ACCESS 10.141.68.23/32
+set policy-options prefix-list CONTROL-ACCESS 10.157.194.0/25
+set policy-options prefix-list CONTROL-ACCESS 10.157.216.0/24
+set policy-options prefix-list CONTROL-ACCESS 10.157.217.0/25
+set policy-options prefix-list CONTROL-ACCESS 10.176.74.78/32
+set policy-options prefix-list CONTROL-ACCESS 10.183.0.0/21
+set policy-options prefix-list CONTROL-ACCESS 10.183.40.0/23
+set policy-options prefix-list CONTROL-ACCESS 10.183.40.15/32
+set policy-options prefix-list CONTROL-ACCESS 10.183.61.0/24
+set policy-options prefix-list CONTROL-ACCESS 10.219.12.0/24
+set policy-options prefix-list CONTROL-ACCESS 10.231.128.0/20
+set policy-options prefix-list CONTROL-ACCESS 10.251.18.0/23
+set policy-options prefix-list CONTROL-ACCESS 10.251.158.0/23
+set policy-options prefix-list CONTROL-ACCESS 192.175.148.22/32
+set policy-options prefix-list CONTROL-ACCESS 192.175.148.93/32
+set policy-options prefix-list DNS-SERVERS 192.175.207.136/32
+set policy-options prefix-list DNS-SERVERS 192.175.208.14/32
+set policy-options prefix-list NTP-SERVERS 10.84.128.6/32
+set policy-options prefix-list NTP-SERVERS 10.84.128.7/32
+set policy-options prefix-list NTP-SERVERS 10.84.128.8/32
+set policy-options prefix-list NTP-SERVERS 10.100.240.13/32
+set policy-options prefix-list NTP-SERVERS 10.184.128.6/32
+set policy-options prefix-list NTP-SERVERS 10.184.128.7/32
+set policy-options prefix-list NTP-SERVERS 10.184.128.8/32
+set policy-options prefix-list NTP-SERVERS 172.22.135.73/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.0/23
+set policy-options prefix-list SNMP-SERVERS 10.83.40.11/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.12/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.13/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.14/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.22/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.23/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.28/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.135/32
+set policy-options prefix-list SNMP-SERVERS 10.83.40.136/32
+set policy-options prefix-list SNMP-SERVERS 10.157.194.0/25
+set policy-options prefix-list SNMP-SERVERS 10.157.216.0/24
+set policy-options prefix-list SNMP-SERVERS 10.157.217.0/25
+set policy-options prefix-list SNMP-SERVERS 10.183.40.0/23
+set policy-options prefix-list SNMP-SERVERS 10.183.40.11/32
+set policy-options prefix-list SNMP-SERVERS 10.183.40.12/32
+set policy-options prefix-list SNMP-SERVERS 10.183.40.13/32
+set policy-options prefix-list SNMP-SERVERS 10.183.40.14/32
+set policy-options prefix-list SNMP-SERVERS 10.183.40.20/32
+set policy-options prefix-list SNMP-SERVERS 10.219.12.0/24
+set policy-options prefix-list SNMP-SERVERS 10.251.18.0/23
+set policy-options prefix-list SNMP-SERVERS 10.251.158.0/23
+set policy-options prefix-list TACACS-SERVERS 10.39.8.8/32
+set policy-options prefix-list TACACS-SERVERS 10.139.8.8/32
+set policy-options policy-statement ADVERTISE-LOOPBACK term Loopback from protocol direct
+set policy-options policy-statement ADVERTISE-LOOPBACK term Loopback from route-filter 10.100.241.28/32 exact
+set policy-options policy-statement ADVERTISE-LOOPBACK term Loopback then accept
+set policy-options policy-statement BGP-NEXT-HOP term eBGP from protocol bgp
+set policy-options policy-statement BGP-NEXT-HOP term eBGP from route-type external
+set policy-options policy-statement BGP-NEXT-HOP term eBGP then next-hop self
+set policy-options policy-statement BGP-NEXT-HOP term eBGP then accept
+set policy-options policy-statement BGP-NEXT-HOP term iBGP from protocol bgp
+set policy-options policy-statement BGP-NEXT-HOP term iBGP from route-type internal
+set policy-options policy-statement BGP-NEXT-HOP term iBGP then accept
+set policy-options policy-statement DENY-ALL then reject
+set policy-options policy-statement Per-Flow-Load-Balance then load-balance per-packet
+set firewall family inet filter PROTECT-RE term ALLOW-BGP from source-prefix-list BGP-NEIGHBORS
+set firewall family inet filter PROTECT-RE term ALLOW-BGP from protocol tcp
+set firewall family inet filter PROTECT-RE term ALLOW-BGP from destination-port bgp
+set firewall family inet filter PROTECT-RE term ALLOW-BGP then accept
+set firewall family inet filter PROTECT-RE term ALLOW-BFD from protocol udp
+set firewall family inet filter PROTECT-RE term ALLOW-BFD from destination-port 3784
+set firewall family inet filter PROTECT-RE term ALLOW-BFD then accept
+set firewall family inet filter PROTECT-RE term ALLOW-OSPF from protocol ospf
+set firewall family inet filter PROTECT-RE term ALLOW-OSPF then accept
+set firewall family inet filter PROTECT-RE term ALLOW-LDP from protocol udp
+set firewall family inet filter PROTECT-RE term ALLOW-LDP from destination-port ldp
+set firewall family inet filter PROTECT-RE term ALLOW-LDP then accept
+set firewall family inet filter PROTECT-RE term ALLOW-LDP-UNICAST from protocol tcp
+set firewall family inet filter PROTECT-RE term ALLOW-LDP-UNICAST from port ldp
+set firewall family inet filter PROTECT-RE term ALLOW-RSVP from protocol rsvp
+set firewall family inet filter PROTECT-RE term ALLOW-RSVP then accept
+set firewall family inet filter PROTECT-RE term ALLOW-SSH from source-prefix-list CONTROL-ACCESS
+set firewall family inet filter PROTECT-RE term ALLOW-SSH from protocol tcp
+set firewall family inet filter PROTECT-RE term ALLOW-SSH from destination-port ssh
+set firewall family inet filter PROTECT-RE term ALLOW-SSH then accept
+set firewall family inet filter PROTECT-RE term ALLOW-TACACS from prefix-list TACACS-SERVERS
+set firewall family inet filter PROTECT-RE term ALLOW-TACACS from protocol udp
+set firewall family inet filter PROTECT-RE term ALLOW-TACACS from source-port 49
+set firewall family inet filter PROTECT-RE term ALLOW-TACACS then accept
+set firewall family inet filter PROTECT-RE term ALLOW-SNMP from source-prefix-list SNMP-SERVERS
+set firewall family inet filter PROTECT-RE term ALLOW-SNMP from protocol udp
+set firewall family inet filter PROTECT-RE term ALLOW-SNMP from destination-port snmp
+set firewall family inet filter PROTECT-RE term ALLOW-SNMP then policer LIMIT-1M
+set firewall family inet filter PROTECT-RE term ALLOW-SNMP then accept
+set firewall family inet filter PROTECT-RE term ALLOW-DNS from source-prefix-list DNS-SERVERS
+set firewall family inet filter PROTECT-RE term ALLOW-DNS from protocol udp
+set firewall family inet filter PROTECT-RE term ALLOW-DNS from source-port 53
+set firewall family inet filter PROTECT-RE term ALLOW-DNS then accept
+set firewall family inet filter PROTECT-RE term ALLOW-NTP from source-prefix-list NTP-SERVERS
+set firewall family inet filter PROTECT-RE term ALLOW-NTP from protocol udp
+set firewall family inet filter PROTECT-RE term ALLOW-NTP from destination-port ntp
+set firewall family inet filter PROTECT-RE term ALLOW-NTP then accept
+set firewall family inet filter PROTECT-RE term ALLOW-IGMP from protocol igmp
+set firewall family inet filter PROTECT-RE term ALLOW-IGMP then accept
+set firewall family inet filter PROTECT-RE term ALLOW-ICMP from protocol icmp
+set firewall family inet filter PROTECT-RE term ALLOW-ICMP from icmp-type echo-request
+set firewall family inet filter PROTECT-RE term ALLOW-ICMP from icmp-type echo-reply
+set firewall family inet filter PROTECT-RE term ALLOW-ICMP from icmp-type unreachable
+set firewall family inet filter PROTECT-RE term ALLOW-ICMP from icmp-type time-exceeded
+set firewall family inet filter PROTECT-RE term ALLOW-ICMP then policer LIMIT-ICMP
+set firewall family inet filter PROTECT-RE term ALLOW-ICMP then accept
+set firewall family inet filter PROTECT-RE term ALLOW-TRACEROUTE from protocol udp
+set firewall family inet filter PROTECT-RE term ALLOW-TRACEROUTE from destination-port 33434-33523
+set firewall family inet filter PROTECT-RE term ALLOW-TRACEROUTE then policer LIMIT-1M
+set firewall family inet filter PROTECT-RE term ALLOW-TRACEROUTE then accept
+set firewall family inet filter PROTECT-RE term TCP-ESTABLISHED from protocol tcp
+set firewall family inet filter PROTECT-RE term TCP-ESTABLISHED from source-port ssh
+set firewall family inet filter PROTECT-RE term TCP-ESTABLISHED from source-port bgp
+set firewall family inet filter PROTECT-RE term TCP-ESTABLISHED from source-port 49
+set firewall family inet filter PROTECT-RE term TCP-ESTABLISHED from tcp-established
+set firewall family inet filter PROTECT-RE term TCP-ESTABLISHED then accept
+set firewall family inet filter PROTECT-RE term ICMP-FRAGS from is-fragment
+set firewall family inet filter PROTECT-RE term ICMP-FRAGS from protocol icmp
+set firewall family inet filter PROTECT-RE term ICMP-FRAGS then syslog
+set firewall family inet filter PROTECT-RE term ICMP-FRAGS then discard
+set firewall family inet filter PROTECT-RE term ALLOW-LO0 from source-address 10.100.241.28/32
+set firewall family inet filter PROTECT-RE term ALLOW-LO0 then accept
+set firewall family inet filter PROTECT-RE term discard-rest then discard
+set firewall policer DISCARD-FLOOD if-exceeding bandwidth-limit 1m
+set firewall policer DISCARD-FLOOD if-exceeding burst-size-limit 15k
+set firewall policer DISCARD-FLOOD then discard
+set firewall policer LIMIT-1M if-exceeding bandwidth-limit 1m
+set firewall policer LIMIT-1M if-exceeding burst-size-limit 15k
+set firewall policer LIMIT-1M then discard
+set firewall policer LIMIT-ICMP if-exceeding bandwidth-limit 1m
+set firewall policer LIMIT-ICMP if-exceeding burst-size-limit 15k
+set firewall policer LIMIT-ICMP then discard
+set routing-instances mgmt_junos apply-groups-except BGP
+set routing-instances mgmt_junos routing-options static route 0.0.0.0/0 next-hop 10.177.102.1
+set routing-instances mgmt_junos description "JUNOS MANAGEMENT"
+set routing-options router-id 10.100.241.29
+set routing-options autonomous-system 64737
+set routing-options static route 0.0.0.0/0 next-hop 10.0.0.1
+set routing-options forwarding-table export Per-Flow-Load-Balance
+set protocols router-advertisement interface vme.0 managed-configuration
+set protocols router-advertisement interface irb.0 managed-configuration
+set protocols bgp group iBGP-IPv4-UNICAST type internal
+set protocols bgp group iBGP-IPv4-UNICAST description "PEER WITH SP1DCI106BJEX01"
+set protocols bgp group iBGP-IPv4-UNICAST local-address 10.100.241.29
+set protocols bgp group iBGP-IPv4-UNICAST export BGP-NEXT-HOP
+set protocols bgp group iBGP-IPv4-UNICAST export DENY-ALL
+set protocols bgp group iBGP-IPv4-UNICAST neighbor 10.100.241.28
+set protocols mpls interface ge-0/0/8.0
+set protocols ospf area 0.0.0.0 interface ae0.0
+set protocols ospf area 0.0.0.0 interface ge-0/0/8.0
+deactivate protocols ospf area 0.0.0.0 interface ge-0/0/8.0
+set protocols ospf area 0.0.0.0 interface ge-0/0/4.0
+deactivate protocols ospf area 0.0.0.0 interface ge-0/0/4.0
+set protocols ospf area 0.0.0.0 interface ge-0/0/11.0
+deactivate protocols ospf area 0.0.0.0 interface ge-0/0/11.0
+set protocols ospf area 0.0.0.0 interface ge-0/0/12.0
+deactivate protocols ospf area 0.0.0.0 interface ge-0/0/12.0
+set protocols lldp interface all
+set protocols lldp-med interface all
+set protocols igmp-snooping vlan default
+set protocols rstp interface all
+set poe interface all
+set vlans default vlan-id 1
+set vlans default l3-interface irb.0
