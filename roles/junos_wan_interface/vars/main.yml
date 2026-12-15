@@ -11,8 +11,200 @@ wan_defaults:
 
 junos_wan_interface_confirm_minutes: 10
 
-# Commits this run has made so far: every changed delete item plus the apply when it changed.
-# Evaluated where it is used, so it is 0 before the block and on every path that skips the two tasks.
+# Target interfaces absent from the pre-flight 'show interfaces terse' read.
+junos_wan_interface_missing_ports: >-
+  {%- set terse_lines = (junos_wan_interface_preflight_interfaces | default({})).stdout_lines[0] | default([])
+      if ((junos_wan_interface_preflight_interfaces | default({})).stdout_lines | default([]) | length > 0)
+      else [] -%}
+  {%- set missing = [] -%}
+  {%- for iface in (target_interfaces | default([])) -%}
+    {%- set port_re = '^' ~ (iface | regex_escape) ~ '\\s+\\S+\\s+\\S+' -%}
+    {%- if (terse_lines | select('match', port_re) | list | length) == 0 -%}
+      {%- set _ = missing.append(iface) -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ missing }}
+
+# Normalized numbered entries from the latest get-commit-information (display: json) read.
+# Non-numeric entries such as "rescue" are ignored.
+junos_wan_interface_commit_entries: >-
+  {%- set raw_list = (junos_wan_interface_commit_history | default({})).stdout | default([]) -%}
+  {%- set raw = raw_list[0] if (raw_list | length > 0) else {} -%}
+  {%- set doc = (raw | from_json) if (raw is string and raw | trim | length > 0) else (raw if raw is mapping else {}) -%}
+  {%- set infos = doc['commit-information'] | default([], true) -%}
+  {%- set history = (infos[0]['commit-history'] | default([], true)) if (infos | length > 0 and infos[0] is mapping) else [] -%}
+  {%- set out = [] -%}
+  {%- for entry in history -%}
+    {%- set seq = ((entry['sequence-number'] | default([{}], true))[0]['data'] | default('', true)) | string | trim -%}
+    {%- if seq is match('^[0-9]+$') -%}
+      {%- set _ = out.append({
+        'seq': seq,
+        'dt': ((entry['date-time'] | default([{}], true))[0]['data'] | default('', true)) | string | trim,
+        'user': ((entry['user'] | default([{}], true))[0]['data'] | default('', true)) | string | trim,
+        'client': ((entry['client'] | default([{}], true))[0]['data'] | default('', true)) | string | trim,
+        'comment': ((entry['comment'] | default([{}], true))[0]['data'] | default('', true)) | string | trim,
+        'log': ((entry['log'] | default([{}], true))[0]['data'] | default('', true)) | string | trim
+      }) -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ out }}
+
+junos_wan_interface_change_tag_re: "{{ '^CHANGE#' ~ (change_number | default('') | string | regex_escape) ~ '(\\s|$)' }}"
+
+junos_wan_interface_marker_found: >-
+  {{ (junos_wan_interface_commit_marker is defined)
+     and ((junos_wan_interface_commit_marker == '')
+          or ((junos_wan_interface_commit_entries | selectattr('dt', 'equalto', junos_wan_interface_commit_marker) | list | length) > 0)) }}
+
+junos_wan_interface_commits_since_marker: >-
+  {%- set out = [] -%}
+  {%- if junos_wan_interface_commit_marker is defined -%}
+    {%- set ns = namespace(hit=false) -%}
+    {%- for entry in junos_wan_interface_commit_entries -%}
+      {%- if junos_wan_interface_commit_marker != '' and entry['dt'] == junos_wan_interface_commit_marker -%}
+        {%- set ns.hit = true -%}
+      {%- elif not ns.hit -%}
+        {%- set _ = out.append(entry) -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ out }}
+
+# Commits this run has made so far, read from the switch's commit history (never task results).
+# Counts entries newer than the pre-run marker whose log carries CHANGE#<change_number>.
 junos_wan_interface_commits_made: >-
-  {{ (junos_wan_interface_delete_result.results | default([]) | selectattr('changed') | list | length)
-     + (1 if ((junos_wan_interface_apply_result | default({}))['changed'] | default(false)) else 0) }}
+  {{ (junos_wan_interface_commits_since_marker
+      | selectattr('log', 'match', junos_wan_interface_change_tag_re)
+      | list | length)
+     if junos_wan_interface_marker_found else 0 }}
+
+# Entries since the marker that do not carry this run's CHANGE# tag (excepting our own
+# untagged confirming commit when that confirming task itself is what failed).
+junos_wan_interface_foreign_commits: >-
+  {%- set out = [] -%}
+  {%- for entry in junos_wan_interface_commits_since_marker -%}
+    {%- set is_tagged = entry['log'] is match(junos_wan_interface_change_tag_re) -%}
+    {%- set is_own_confirm = (
+          loop.index0 == 0
+          and entry['log'] == ''
+          and entry['comment'] == ''
+          and (junos_wan_interface_failed_task_name | default(''))
+              == 'Confirm the committed change before the revert timer expires'
+        ) -%}
+    {%- if not is_tagged and not is_own_confirm -%}
+      {%- set _ = out.append(entry) -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ out }}
+
+junos_wan_interface_can_rollback: >-
+  {{ (junos_wan_interface_rescue_history_ok | default(false))
+     and junos_wan_interface_marker_found
+     and (junos_wan_interface_commits_since_marker | length > 0)
+     and (junos_wan_interface_commits_since_marker | length <= 49)
+     and (junos_wan_interface_commits_made | int > 0)
+     and (junos_wan_interface_foreign_commits | length == 0) }}
+
+junos_wan_interface_rollback_depth: "{{ junos_wan_interface_commits_since_marker | length }}"
+
+junos_wan_interface_commits_since_marker_lines: >-
+  {%- set out = [] -%}
+  {%- for entry in junos_wan_interface_commits_since_marker -%}
+    {%- set line = '#' ~ entry['seq'] ~ ' ' ~ entry['dt'] ~ ' by ' ~ entry['user'] ~ ' via ' ~ entry['client']
+        ~ ((' [' ~ entry['comment'] ~ ']') if entry['comment'] else '')
+        ~ ((': ' ~ entry['log']) if entry['log'] else '') -%}
+    {%- set _ = out.append(line) -%}
+  {%- endfor -%}
+  {{ out }}
+
+# Lines from the pre-change and end-of-run configuration reads (get-configuration, display: set).
+junos_wan_interface_before_lines: >-
+  {{ (junos_wan_interface_config_before | default({})).stdout_lines[0] | default([])
+     if ((junos_wan_interface_config_before | default({})).stdout_lines | default([]) | length > 0)
+     else [] }}
+
+junos_wan_interface_after_lines: >-
+  {{ (junos_wan_interface_config_after | default({})).stdout_lines[0] | default([])
+     if ((junos_wan_interface_config_after | default({})).stdout_lines | default([]) | length > 0)
+     else [] }}
+
+junos_wan_interface_added_lines: >-
+  {{ junos_wan_interface_after_lines | difference(junos_wan_interface_before_lines) }}
+
+junos_wan_interface_removed_lines: >-
+  {{ junos_wan_interface_before_lines | difference(junos_wan_interface_after_lines) }}
+
+# Regex matching any target interface's own or protocol lines (same two patterns as the pre-check parser).
+junos_wan_interface_targets_pattern: "{{ target_interfaces | default([]) | map('regex_escape') | join('|') }}"
+
+junos_wan_interface_any_target_re: >-
+  {{ '^(set|deactivate) (interfaces (' ~ junos_wan_interface_targets_pattern
+     ~ ')\b|protocols (ospf|ldp|mpls|rsvp) .*\b(' ~ junos_wan_interface_targets_pattern ~ ')\b)' }}
+
+junos_wan_interface_other_changed_count: >-
+  {{ ((junos_wan_interface_added_lines | reject('match', junos_wan_interface_any_target_re) | list | length)
+      + (junos_wan_interface_removed_lines | reject('match', junos_wan_interface_any_target_re) | list | length))
+     if (target_interfaces | default([]) | length > 0)
+     else ((junos_wan_interface_added_lines | length) + (junos_wan_interface_removed_lines | length)) }}
+
+junos_wan_interface_total_diff_count: >-
+  {{ (junos_wan_interface_added_lines | length) + (junos_wan_interface_removed_lines | length) }}
+
+# Per-target interface diff lines (added / removed) and admin/link state from show interfaces terse.
+junos_wan_interface_report_lines: >-
+  {%- set out = [] -%}
+  {%- if junos_wan_interface_report_config_ok | default(false) -%}
+    {%- for iface in (target_interfaces | default([])) -%}
+      {%- set iface_re = '^(set|deactivate) interfaces ' ~ (iface | regex_escape) ~ '\\b' -%}
+      {%- set proto_re = '^(set|deactivate) protocols (ospf|ldp|mpls|rsvp) .*\\b' ~ (iface | regex_escape) ~ '\\b' -%}
+      {%- set added = (junos_wan_interface_added_lines | select('match', iface_re) | list)
+                      + (junos_wan_interface_added_lines | select('match', proto_re) | list) -%}
+      {%- set removed = (junos_wan_interface_removed_lines | select('match', iface_re) | list)
+                        + (junos_wan_interface_removed_lines | select('match', proto_re) | list) -%}
+      {%- set _ = out.append('[' ~ iface ~ '] +' ~ (added | length) ~ ' / -' ~ (removed | length)) -%}
+      {%- for line in added -%}
+        {%- set _ = out.append('  + ' ~ line) -%}
+      {%- endfor -%}
+      {%- for line in removed -%}
+        {%- set _ = out.append('  - ' ~ line) -%}
+      {%- endfor -%}
+    {%- endfor -%}
+    {%- set _ = out.append('Other changed lines (outside target interfaces): ' ~ (junos_wan_interface_other_changed_count | string)) -%}
+    {%- if junos_wan_interface_rollback_succeeded | default(false) | bool -%}
+      {%- if junos_wan_interface_total_diff_count | int == 0 -%}
+        {%- set _ = out.append('Rollback verification: configuration is identical to the configuration before the run.') -%}
+      {%- else -%}
+        {%- set _ = out.append('Rollback verification: ' ~ (junos_wan_interface_total_diff_count | string)
+                               ~ ' line(s) still differ from the configuration before the run.') -%}
+      {%- endif -%}
+    {%- endif -%}
+  {%- else -%}
+    {%- set _ = out.append('Configuration diff unavailable (could not read configuration after the run).') -%}
+  {%- endif -%}
+  {%- if junos_wan_interface_report_history_ok | default(false) -%}
+    {%- set _ = out.append('Commits since run start (' ~ (junos_wan_interface_commits_since_marker | length | string)
+                           ~ ' total, ' ~ (junos_wan_interface_commits_made | string) ~ ' tagged CHANGE#'
+                           ~ (change_number | default('') | string) ~ '): '
+                           ~ ((junos_wan_interface_commits_since_marker_lines | join('; '))
+                              if (junos_wan_interface_commits_since_marker_lines | length > 0) else 'none')) -%}
+  {%- else -%}
+    {%- set _ = out.append('Commits since run start: unknown (commit history unreadable).') -%}
+  {%- endif -%}
+  {%- if junos_wan_interface_report_state_ok | default(false) -%}
+    {%- set terse_lines = (junos_wan_interface_interfaces_after | default({})).stdout_lines[0] | default([])
+        if ((junos_wan_interface_interfaces_after | default({})).stdout_lines | default([]) | length > 0)
+        else [] -%}
+    {%- for iface in (target_interfaces | default([])) -%}
+      {%- set state_re = '^' ~ (iface | regex_escape) ~ '\\s+(\\S+)\\s+(\\S+)' -%}
+      {%- set matched = terse_lines | select('match', state_re) | list -%}
+      {%- if matched | length > 0 -%}
+        {%- set cols = matched[0].split() -%}
+        {%- set _ = out.append('Link state ' ~ iface ~ ': admin=' ~ cols[1] ~ ' link=' ~ cols[2]) -%}
+      {%- else -%}
+        {%- set _ = out.append('Link state ' ~ iface ~ ': not present in show interfaces terse') -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- else -%}
+    {%- set _ = out.append('Link state unavailable (could not read show interfaces terse).') -%}
+  {%- endif -%}
+  {{ out }}

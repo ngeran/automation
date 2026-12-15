@@ -1,0 +1,223 @@
+---
+# ============================================================
+# SECTION: Operator Inputs
+# ------------------------------------------------------------
+# The playbook prompts for these values on the command line and the AWX
+# survey (playbooks/juniper/code_upgrade_survey.json) collects the same
+# variable names. A value supplied with -e, in the inventory or by a survey
+# answer skips its prompt; the defaults below apply when nothing is supplied.
+# ============================================================
+change_number: ""  # mandatory; must match junos_code_upgrade_change_number_regex # noqa: var-naming[no-role-prefix]
+image_filename: ""  # file name only; it must exist in junos_code_upgrade_image_dir # noqa: var-naming[no-role-prefix]
+expected_md5: ""  # 32 hex characters, verified on the device before anything changes # noqa: var-naming[no-role-prefix]
+expected_sha256: ""  # optional: 64 hex characters, verified as well when given # noqa: var-naming[no-role-prefix]
+target_version: ""  # derived from the image file name when left empty # noqa: var-naming[no-role-prefix]
+dry_run: "yes"  # yes: run every check and install nothing # noqa: var-naming[no-role-prefix]
+reboot: "yes"  # no: stop after the install with the reboot pending # noqa: var-naming[no-role-prefix]
+reboot_delay: 0  # minutes to wait between the install and the reboot # noqa: var-naming[no-role-prefix]
+reboot_at: ""  # "HH:MM" device time for a scheduled reboot (needs reboot: "yes") # noqa: var-naming[no-role-prefix]
+no_validate: "no"  # yes: skip `request system software validate` # noqa: var-naming[no-role-prefix]
+no_copy: "yes"  # no: copy the image from the controller when it is missing # noqa: var-naming[no-role-prefix]
+image_local_path: ""  # controller path of the image; defaults to image_local_dir/<image> # noqa: var-naming[no-role-prefix]
+skip_space_check: ""  # must equal junos_code_upgrade_skip_word to skip the space check # noqa: var-naming[no-role-prefix]
+save_rescue: "yes"  # save a rescue configuration when the device has none # noqa: var-naming[no-role-prefix]
+confirm_upgrade: "no"  # yes: approve the upgrade without the interactive confirmation # noqa: var-naming[no-role-prefix]
+unlink: false  # yes: the device deletes the image from /var/tmp after a successful install # noqa: var-naming[no-role-prefix]
+force_host: false  # yes: Junos force-host, ignore a host model mismatch inside the package (lab only) # noqa: var-naming[no-role-prefix]
+auto_cleanup: false  # run `request system storage cleanup` when space is short # noqa: var-naming[no-role-prefix]
+allow_downgrade: false  # permit installing an older version than the running one # noqa: var-naming[no-role-prefix]
+post_check_strict: true  # fail when the post-upgrade state differs from the pre-upgrade state # noqa: var-naming[no-role-prefix]
+junos_ssh_private_key_file: ""  # SSH key for juniper.device when no password is used # noqa: var-naming[no-role-prefix]
+# junos_username and junos_password are deliberately not defaulted: the
+# playbook prompts for them. When both stay empty the juniper.device modules
+# fall back to ANSIBLE_NET_USERNAME / ANSIBLE_NET_PASSWORD, -u / -k, SSH keys
+# and the inventory (ansible_user, ansible_ssh_pass, ansible_ssh_private_key_file).
+
+# ============================================================
+# SECTION: Paths and Timeouts
+# ============================================================
+junos_code_upgrade_image_dir: "/var/tmp"
+junos_code_upgrade_image_local_dir: "{{ playbook_dir }}/images"
+# AWX sets AWX_PRIVATE_DATA_DIR; a plain ansible-playbook run writes ./artifacts.
+junos_code_upgrade_artifacts_dir: >-
+  {{ lookup('ansible.builtin.env', 'AWX_PRIVATE_DATA_DIR') ~ '/artifacts/junos_code_upgrade'
+     if lookup('ansible.builtin.env', 'AWX_PRIVATE_DATA_DIR') else './artifacts/junos_code_upgrade' }}
+
+junos_code_upgrade_command_timeout: 120  # short `show` commands
+junos_code_upgrade_checksum_timeout: 600  # `file checksum md5` on a 577 MB image
+junos_code_upgrade_validate_timeout: 1800  # `request system software validate`
+# The install validates the configuration and installs every package; on SRX
+# branch devices it also updates the boot loader. Keep it generous: a timeout
+# that fires too early aborts the play while the device is still installing.
+junos_code_upgrade_install_timeout: 3600
+junos_code_upgrade_snapshot_timeout: 1800  # optional `request system snapshot`
+junos_code_upgrade_state_timeout: 180  # the 30+ `show` commands of one state capture
+junos_code_upgrade_serial: 1  # devices upgraded one after another
+
+# Optional backup of the running system to the alternate partition before the
+# install. Off by default: run it only on platforms whose documentation lists
+# the command, because an unsupported variant returns an error.
+junos_code_upgrade_snapshot: false
+junos_code_upgrade_snapshot_command: "request system snapshot media internal"
+
+# ============================================================
+# SECTION: Reboot Recovery (Phase 3)
+# ============================================================
+# 0 for max_wait_minutes means "no ceiling"; the AWX job timeout is then the
+# only safety net.
+junos_code_upgrade_max_wait_minutes: 120
+junos_code_upgrade_poll_interval: 30
+junos_code_upgrade_down_timeout: 300  # how long to wait for the device to go DOWN
+junos_code_upgrade_settle_time: 180  # quiet time after the first successful login
+junos_code_upgrade_converge_minutes: 10  # protocol sessions must be back within this time
+junos_code_upgrade_converge_delay: 30
+
+# ============================================================
+# SECTION: Pre-Verification Policy
+# ------------------------------------------------------------
+# Required free space per path: a number is a fixed MB minimum, "image" is
+# image size x factor + margin, "image_if_copied" is the same but only while
+# the image still has to be copied to the device (the margin once it is there).
+# The defaults fit branch devices with a few GB of flash (EX2300, SRX300
+# series): the root file system must hold the new package set next to the
+# running one, /var/tmp only the image itself. Large platforms (MX, QFX, PTX)
+# can afford the stricter factor 1.5 / margin 500.
+# ============================================================
+junos_code_upgrade_space_factor: 1.0
+junos_code_upgrade_space_margin_mb: 100
+junos_code_upgrade_space_mounts:
+  "/": image
+  "/var/tmp": image_if_copied
+  "/var": 100
+  "/config": 20
+  "/var/log": 20
+junos_code_upgrade_skip_word: SKIPSPACE
+# Word the operator must type at the approval prompt of an interactive run.
+junos_code_upgrade_confirm_word: UPGRADE
+# Alarm severities that stop the upgrade when active before the install.
+junos_code_upgrade_alarm_severities: ["Critical"]
+# off | warn | strict. strict fails when more than jump_max_releases quarterly
+# releases are skipped (23.4 -> 25.2 skips six).
+junos_code_upgrade_jump_policy: warn
+junos_code_upgrade_jump_max_releases: 1
+junos_code_upgrade_route_tolerance_pct: 5  # post-upgrade route count may move this much
+junos_code_upgrade_change_number_regex: "^[A-Za-z]{2,6}[-_]?[0-9]{2,}([-_.][A-Za-z0-9]+)*$"
+
+# ============================================================
+# SECTION: Platform Map
+# ============================================================
+# Image name fragment -> model families (leading letters of the model) that
+# accept it. The longest matching fragment wins. Extend both maps from the
+# Juniper release notes for the platforms in your network.
+junos_code_upgrade_platform_tokens:
+  junos-arm-32: [EX]
+  junos-install-ex: [EX]
+  junos-install-qfx: [QFX]
+  junos-install-ptx: [PTX]
+  junos-install-mx: [MX]
+  junos-install-acx: [ACX]
+  junos-install-srxsme: [SRX]
+  junos-install-srx: [SRX]
+  junos-install-evo-acx: [ACX]
+  junos-install-evo-ptx: [PTX]
+  junos-install-evo-qfx: [QFX]
+  junos-install-evo-mx: [MX]
+  junos-vmx: [VMX]
+  junos-vsrx: [VSRX]
+  jinstall-ex: [EX]
+  jinstall-srxsme: [SRX]
+  jinstall-mx: [MX]
+# Exact model prefix -> fragment the image name must contain.
+junos_code_upgrade_platform_models:
+  EX2300: junos-arm-32-
+  EX3400: junos-arm-32-
+  SRX300: junos-install-srxsme-mips-64-
+  SRX320: junos-install-srxsme-mips-64-
+  SRX340: junos-install-srxsme-mips-64-
+  SRX345: junos-install-srxsme-mips-64-
+  SRX550M: junos-install-srxsme-mips-64-
+  SRX1500: junos-install-srxsme-x86-64-
+  SRX4100: junos-install-srx-x86-64-
+  SRX4200: junos-install-srx-x86-64-
+  SRX4600: junos-install-srx-x86-64-
+  SRX5400: junos-install-srx-x86-64-
+  SRX5600: junos-install-srx-x86-64-
+  SRX5800: junos-install-srx-x86-64-
+
+# ============================================================
+# SECTION: Captured Commands
+# ============================================================
+# Pipe modifiers such as `| no-more` and `| count` are rejected by
+# juniper.device.command; NETCONF never pages and counts are computed from
+# the parsed output.
+
+# Read once in the pre-verification phase; every command is judged by a gate.
+junos_code_upgrade_health_commands:
+  - "show system uptime"
+  - "show chassis alarms"
+  - "show system alarms"
+  - "show system core-dumps"
+  - "show chassis fpc"
+  - "show chassis routing-engine"
+  - "show system commit"
+  - "show task replication"
+  - "show system storage"
+
+# Captured before the install and again after the reboot, parsed by
+# filter_plugins/junos_state.py and compared row by row.
+junos_code_upgrade_state_commands:
+  - "show interfaces terse"
+  - "show interfaces descriptions"
+  - "show system alarms"
+  - "show chassis alarms"
+  - "show chassis environment"
+  - "show chassis routing-engine"
+  - "show system core-dumps"
+  - "show route terse"
+  - "show route summary"
+  - "show configuration protocols bgp | display set"
+  - "show bgp summary"
+  - "show configuration protocols ospf | display set"
+  - "show ospf interface"
+  - "show ospf neighbor"
+  - "show configuration protocols isis | display set"
+  - "show isis adjacency"
+  - "show configuration protocols ldp | display set"
+  - "show ldp database"
+  - "show ldp neighbor"
+  - "show configuration protocols rsvp | display set"
+  - "show rsvp interface"
+  - "show rsvp neighbor"
+  - "show rsvp session"
+  - "show configuration protocols mpls | display set"
+  - "show mpls lsp"
+  - "show configuration protocols lldp | display set"
+  - "show lldp neighbors"
+  - "show lacp interfaces"
+  - "show bfd session"
+  - "show configuration system ntp | display set"
+  - "show ntp associations"
+  - "show configuration | display set"
+
+# Captured as raw text for the baseline files only.
+junos_code_upgrade_baseline_commands:
+  - "show version"
+  - "show chassis hardware"
+  - "show chassis fpc"
+  - "show system storage"
+  - "show system uptime"
+  - "show system commit"
+  - "show task replication"
+  - "show system snapshot media internal"
+  - "show virtual-chassis status"
+  - "show interfaces diagnostics optics"
+
+# Session counts polled right after the reboot until they match the baseline.
+# Each command must also appear in junos_code_upgrade_state_commands.
+junos_code_upgrade_converge_commands:
+  - "show bgp summary"
+  - "show ospf neighbor"
+  - "show isis adjacency"
+  - "show ldp neighbor"
+  - "show rsvp session"
+  - "show bfd session"

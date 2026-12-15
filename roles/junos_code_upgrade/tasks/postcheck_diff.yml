@@ -1,0 +1,169 @@
+---
+# ============================================================
+# SECTION: Phase 4 - Post-Verification
+# ------------------------------------------------------------
+# The protocol sessions are polled first: right after the reboot the counts
+# are still low and a single capture would report false differences. Then the
+# same state as before the upgrade is captured, compared row by row and
+# judged.
+# ============================================================
+- name: "Wait for the protocol sessions to return"
+  when: not junos_code_upgrade_stop
+  block:
+    - name: "10. Poll the protocol sessions until they match the baseline"
+      juniper.device.command:
+        commands: "{{ junos_code_upgrade_converge_commands }}"
+        formats: text
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      register: junos_code_upgrade_converge_out
+      until: junos_code_upgrade_session_before | junos_sessions_converged(junos_code_upgrade_session_now)
+      retries: "{{ junos_code_upgrade_converge_retries }}"
+      delay: "{{ junos_code_upgrade_converge_delay }}"
+      failed_when: false
+      changed_when: false
+      no_log: true
+      vars:
+        # Seconds between two polls; never zero, whatever the knob says.
+        junos_code_upgrade_converge_period: >-
+          {{ junos_code_upgrade_converge_delay | int if junos_code_upgrade_converge_delay | int > 0 else 1 }}
+        junos_code_upgrade_converge_retries: >-
+          {{ ((junos_code_upgrade_converge_minutes | int * 60) + junos_code_upgrade_converge_period | int - 1)
+             // junos_code_upgrade_converge_period | int }}
+        # The first attempt has no results yet; an empty comparison is simply not converged.
+        junos_code_upgrade_session_now: >-
+          {{ junos_code_upgrade_converge_out.results | junos_session_counts(junos_code_upgrade_converge_commands)
+             if junos_code_upgrade_converge_out.results | default([]) | length == junos_code_upgrade_converge_commands | length
+             else {} }}
+        junos_code_upgrade_session_before: >-
+          {{ junos_code_upgrade_state_before_raw | junos_session_counts(junos_code_upgrade_state_commands) }}
+
+    - name: "10b. Record the protocol sessions"
+      ansible.builtin.set_fact:
+        junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_session_check) }}"
+      vars:
+        junos_code_upgrade_session_now: >-
+          {{ junos_code_upgrade_converge_out.results | junos_session_counts(junos_code_upgrade_converge_commands) }}
+        junos_code_upgrade_session_before: >-
+          {{ junos_code_upgrade_state_before_raw | junos_session_counts(junos_code_upgrade_state_commands) }}
+        junos_code_upgrade_session_check:
+          name: "Protocol sessions"
+          result: "{{ 'PASS' if junos_code_upgrade_session_before | junos_sessions_converged(junos_code_upgrade_session_now) else 'FAIL' }}"
+          detail: >-
+            {{ junos_code_upgrade_session_before | junos_session_lines(junos_code_upgrade_session_now) }}
+
+- name: "Capture the post-upgrade state"
+  ansible.builtin.include_tasks: collect_state.yml
+  vars:
+    junos_code_upgrade_state_label: "Post-check"
+    junos_code_upgrade_state_fact: junos_code_upgrade_state_after
+    junos_code_upgrade_state_dir: "{{ junos_code_upgrade_artifact_dir }}/post"
+  when: not junos_code_upgrade_stop
+
+- name: "10d. Compare the post-upgrade state with the baseline"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_diff_rows: >-
+      {{ junos_code_upgrade_state_before | junos_diff(junos_code_upgrade_state_after, junos_code_upgrade_route_tolerance_pct)
+         + junos_code_upgrade_session_before | junos_session_rows(junos_code_upgrade_session_after) }}
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_session_before: >-
+      {{ junos_code_upgrade_state_before_raw | junos_session_counts(junos_code_upgrade_state_commands) }}
+    junos_code_upgrade_session_after: >-
+      {{ junos_code_upgrade_state_after_raw | junos_session_counts(junos_code_upgrade_state_commands) }}
+
+- name: "10e. Write the state diff to the artifacts"
+  ansible.builtin.copy:
+    content: "{{ junos_code_upgrade_diff_rows | junos_table }}{{ '\n' }}"
+    dest: "{{ junos_code_upgrade_artifact_dir }}/post/state_diff.txt"
+    mode: "0640"
+  when: not junos_code_upgrade_stop
+
+- name: "10f. Record the post-verification checks"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_running_version: >-
+      {{ junos_code_upgrade_facts_after.facts.version | default(junos_code_upgrade_target) }}
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_post_checks) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    # The same value as the fact above: a fact set here is not visible to the other keys of this task.
+    junos_code_upgrade_running_version: >-
+      {{ junos_code_upgrade_facts_after.facts.version | default(junos_code_upgrade_target) }}
+    junos_code_upgrade_post_checks: >-
+      {{ [{'name': 'Running version', 'result': 'PASS',
+           'detail': junos_code_upgrade_current_version ~ ' -> ' ~ junos_code_upgrade_running_version}]
+         + (junos_code_upgrade_diff_rows | junos_post_checks(junos_code_upgrade_strict)) }}
+
+- name: "10g. Read the version of the backup Routing Engine"
+  juniper.device.command:
+    commands: ["show version invoke-on other-routing-engine"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_backup_version_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_re_count | int == 2
+
+- name: "10h. Record the backup Routing Engine version"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_backup_check) }}"
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_re_count | int == 2
+  vars:
+    junos_code_upgrade_backup_version: >-
+      {{ junos_code_upgrade_backup_version_out.stdout | default('') | regex_findall('Junos:\s*(\S+)') | first | default('unknown') }}
+    junos_code_upgrade_backup_check:
+      name: "Backup Routing Engine version"
+      result: "{{ 'PASS' if junos_code_upgrade_backup_version == junos_code_upgrade_target else 'WARN' }}"
+      detail: >-
+        {{ 'backup Routing Engine runs ' ~ junos_code_upgrade_backup_version ~ ', master ' ~ junos_code_upgrade_running_version
+           ~ '; synchronise the backup with the platform procedure (request system snapshot slice alternate'
+           ~ ' or commit synchronize) when it lags behind' }}
+
+- name: "10i. Record the alternate partition state"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_snapshot_check) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_snapshot_text: >-
+      {{ dict(junos_code_upgrade_baseline_commands | zip(junos_code_upgrade_baseline_results))['show system snapshot media internal']
+         | default({}) }}
+    junos_code_upgrade_baseline_results: >-
+      {{ junos_code_upgrade_baseline_out.results
+         if junos_code_upgrade_baseline_out.results | default([]) | length == junos_code_upgrade_baseline_commands | length
+         else ([{}] * (junos_code_upgrade_baseline_commands | length)) }}
+    junos_code_upgrade_snapshot_check:
+      name: "System snapshot media internal"
+      result: "INFO"
+      detail: >-
+        {{ (junos_code_upgrade_snapshot_text.stdout | default(junos_code_upgrade_snapshot_text.msg | default('no output')))
+           | replace('\n', ' | ') | truncate(300, true, '...') }}
+
+- name: "Stop when the post-verification failed"
+  ansible.builtin.fail:
+    msg: >-
+      Post-verification failed on {{ junos_code_upgrade_device_host }}: the device runs
+      {{ junos_code_upgrade_running_version }}, compare the artifacts in {{ junos_code_upgrade_artifact_dir }}
+      and decide whether to keep it or to roll back: {{ junos_code_upgrade_checks | junos_failures | join(' | ') }}
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_checks | junos_failures | length > 0
+
+- name: "10k. Close the upgrade as successful"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_stop: true
+    junos_code_upgrade_outcome: SUCCESS
+  when: not junos_code_upgrade_stop

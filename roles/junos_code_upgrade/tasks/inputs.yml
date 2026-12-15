@@ -1,0 +1,96 @@
+---
+# ============================================================
+# SECTION: Gate 0 - Operator Inputs
+# ============================================================
+- name: "0. Validate the operator inputs"
+  ansible.builtin.assert:
+    that:
+      - change_number is match(junos_code_upgrade_change_number_regex)
+      - change_number is search('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+      - image_filename is match('^[A-Za-z0-9][A-Za-z0-9._+-]*$')
+      - image_filename not in ['.', '..']
+      - expected_md5 is match('^[a-fA-F0-9]{32}$')
+      - expected_sha256 | length == 0 or expected_sha256 is match('^[a-fA-F0-9]{64}$')
+      - target_version | length == 0 or target_version is match('^[0-9]+\.[0-9]+[FRSX][0-9]+(-[FRSX][0-9]+(\.[0-9]+)?)?')
+      - dry_run | lower in ['yes', 'no']
+      - reboot | lower in ['yes', 'no']
+      - no_validate | lower in ['yes', 'no']
+      - no_copy | lower in ['yes', 'no']
+      - save_rescue | lower in ['yes', 'no']
+      - confirm_upgrade | lower in ['yes', 'no']
+      - reboot_delay | string is match('^[0-9]+$')
+      - reboot_at | length == 0 or reboot_at is match('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+      - reboot_at | length == 0 or reboot | lower == 'yes'
+    success_msg: "Inputs accepted for change {{ change_number }}."
+    fail_msg: >-
+      At least one input is not valid. Check that: change_number matches
+      {{ junos_code_upgrade_change_number_regex }} and is safe as a directory name; image_filename is a plain file name;
+      expected_md5 has 32 hex characters (expected_sha256 has 64 and is optional); target_version looks like 26.2R1-S2.3,
+      or is empty; dry_run, reboot, no_validate, no_copy, save_rescue and confirm_upgrade are yes or no; reboot_delay is a
+      number of minutes; reboot_at is HH:MM device time and needs reboot: yes
+    quiet: true
+
+- name: "0b. Normalise the options"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_dry_run: "{{ dry_run | lower == 'yes' or ansible_check_mode }}"
+    junos_code_upgrade_reboot: "{{ reboot | lower == 'yes' }}"
+    junos_code_upgrade_validate: "{{ no_validate | lower == 'no' }}"
+    junos_code_upgrade_no_copy: "{{ no_copy | lower == 'yes' }}"
+    junos_code_upgrade_save_rescue: "{{ save_rescue | lower == 'yes' }}"
+    junos_code_upgrade_confirmed: "{{ confirm_upgrade | lower == 'yes' }}"
+    junos_code_upgrade_strict: "{{ post_check_strict | bool }}"
+    junos_code_upgrade_allow_downgrade: "{{ allow_downgrade | bool }}"
+    junos_code_upgrade_force_host: "{{ force_host | bool }}"
+    junos_code_upgrade_unlink: "{{ unlink | bool }}"
+    junos_code_upgrade_auto_cleanup: "{{ auto_cleanup | bool }}"
+    junos_code_upgrade_reboot_delay: "{{ reboot_delay | int }}"
+    junos_code_upgrade_reboot_at: "{{ reboot_at | string }}"
+    junos_code_upgrade_operator: >-
+      {{ junos_username | default(lookup('ansible.builtin.env', 'USER') | default('unknown', true), true) }}
+    # A terminal on stdin can answer a pause prompt; AWX and CI pipelines cannot.
+    junos_code_upgrade_interactive: "{{ lookup('ansible.builtin.pipe', '[ -t 0 ] && echo yes || echo no') == 'yes' }}"
+
+- name: "0c. Resolve the image paths and the artifact directory"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_image_path: "{{ junos_code_upgrade_image_dir }}/{{ image_filename }}"
+    junos_code_upgrade_image_local: >-
+      {{ image_local_path if image_local_path | length > 0
+         else (junos_code_upgrade_image_local_dir ~ '/' ~ image_filename) }}
+    junos_code_upgrade_artifact_dir: >-
+      {{ junos_code_upgrade_artifacts_dir }}/{{ inventory_hostname }}/{{ change_number }}
+    junos_code_upgrade_target: >-
+      {{ target_version if target_version | length > 0 else
+         (image_filename | regex_search('(?i)[0-9]+\.[0-9]+[FRSX][0-9]+(-[FRSX][0-9]+(\.[0-9]+)?)?')
+          | default('', true)) }}
+
+- name: "0d. Create the artifact directories"
+  ansible.builtin.file:
+    path: "{{ junos_code_upgrade_artifact_dir }}/{{ item }}"
+    state: directory
+    mode: "0750"
+  loop:
+    - pre
+    - post
+
+- name: "0e. Open the run record"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_started: "{{ now().timestamp | int }}"
+    junos_code_upgrade_started_text: "{{ now(utc=true, fmt='%Y-%m-%d %H:%M:%S UTC') }}"
+    junos_code_upgrade_checks: []
+    junos_code_upgrade_health: {}
+    junos_code_upgrade_stop: false
+    junos_code_upgrade_outcome: ""
+    junos_code_upgrade_install_started: false
+    junos_code_upgrade_new_version: ""
+    junos_code_upgrade_reboot_wait: 0
+
+- name: "0f. Show the input summary"
+  ansible.builtin.debug:
+    msg:
+      - "Change {{ change_number }} on {{ inventory_hostname }} ({{ ansible_host | default('inventory name') }}), operator {{ junos_code_upgrade_operator }}"
+      - "Image {{ junos_code_upgrade_image_path }}  MD5 {{ expected_md5 | lower }}  SHA256 {{ expected_sha256 | lower if expected_sha256 else 'not given' }}"
+      - "Target version {{ junos_code_upgrade_target or 'unknown' }}"
+      - "dry_run={{ junos_code_upgrade_dry_run }} reboot={{ junos_code_upgrade_reboot }} reboot_delay={{ reboot_delay }}"
+      - "reboot_at='{{ reboot_at }}' validate={{ junos_code_upgrade_validate }} no_copy={{ junos_code_upgrade_no_copy }}"
+      - "force_host={{ junos_code_upgrade_force_host }} unlink={{ junos_code_upgrade_unlink }} auto_cleanup={{ junos_code_upgrade_auto_cleanup }}"
+      - "save_rescue={{ junos_code_upgrade_save_rescue }} strict_post_check={{ junos_code_upgrade_strict }} Password: ****** (never logged)"

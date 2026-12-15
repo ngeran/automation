@@ -1,0 +1,23 @@
+---
+# Collections for playbooks/juniper/code_upgrade.yml (role junos_code_upgrade).
+#
+# Install or refresh them into the vendored collection path of ansible.cfg:
+#
+#   ansible-galaxy collection install -r requirements.yml -p ./collections
+#
+# ansible.cfg reads ./collections first, so the vendored copies win over any
+# version installed in ~/.ansible/collections. The WAN interface playbooks
+# also use junipernetworks.junos, which is vendored but not listed here.
+collections:
+  # playbooks/juniper/code_upgrade.yml (role junos_code_upgrade).
+  # Pinned to the version that is vendored and tested with this repository.
+  - name: juniper.device
+    version: "==2.0.8"
+
+  # Needed by the inventory variables ansible_connection: netconf and
+  # ansible_network_os: junipernetworks.junos.junos of the WAN interface
+  # playbooks; the code upgrade playbook runs over a local connection and
+  # does not load it. It is listed because the same inventory serves both:
+  # no copy is vendored here, so no version could be verified against this
+  # repository. Pin it to the version your AWX execution environment ships.
+  - name: ansible.netcommon

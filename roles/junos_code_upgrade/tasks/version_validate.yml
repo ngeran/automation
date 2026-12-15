@@ -1,0 +1,53 @@
+---
+# ============================================================
+# SECTION: Phase 1 - Version Decision (read-only)
+# ============================================================
+- name: "2. Order the running and the target version"
+  when: not junos_code_upgrade_stop
+  block:
+    - name: "2a. Compare the running version with the target version"
+      ansible.builtin.set_fact:
+        junos_code_upgrade_version_relation: >-
+          {{ junos_code_upgrade_current_version | junos_version_compare(junos_code_upgrade_target) }}
+        junos_code_upgrade_release_distance: >-
+          {{ junos_code_upgrade_current_version | junos_release_distance(junos_code_upgrade_target) }}
+  rescue:
+    - name: "2a2. Stop when a version cannot be read"
+      ansible.builtin.fail:
+        msg: >-
+          Cannot order the running version '{{ junos_code_upgrade_current_version }}' against the target
+          '{{ junos_code_upgrade_target or '(empty)' }}'. Pass the target explicitly, for example
+          -e target_version=26.2R1-S2.3.
+
+- name: "2b. Record the version decision"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_version_checks) }}"
+    junos_code_upgrade_stop: "{{ junos_code_upgrade_version_relation == 'equal' }}"
+    junos_code_upgrade_outcome: >-
+      {{ 'ALREADY_COMPLIANT' if junos_code_upgrade_version_relation == 'equal' else junos_code_upgrade_outcome }}
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_version_texts:
+      equal: " (equal): the device already runs the target version"
+      upgrade: ": upgrade"
+      downgrade: ": downgrade"
+    junos_code_upgrade_version_checks:
+      - name: "Version decision"
+        result: >-
+          {{ 'PASS' if junos_code_upgrade_version_relation != 'downgrade'
+             else ('WARN' if junos_code_upgrade_allow_downgrade | bool else 'FAIL') }}
+        detail: >-
+          {{ junos_code_upgrade_current_version ~ ' -> ' ~ junos_code_upgrade_target
+             ~ junos_code_upgrade_version_texts[junos_code_upgrade_version_relation]
+             ~ (', allowed by allow_downgrade'
+                if junos_code_upgrade_version_relation == 'downgrade' and junos_code_upgrade_allow_downgrade | bool
+                else '') }}
+      - name: "Release jump"
+        result: >-
+          {{ 'SKIP' if junos_code_upgrade_jump_policy == 'off'
+                 or junos_code_upgrade_release_distance | abs <= junos_code_upgrade_jump_max_releases
+             else ('FAIL' if junos_code_upgrade_jump_policy == 'strict' else 'WARN') }}
+        detail: >-
+          {{ junos_code_upgrade_release_distance | abs ~ ' quarterly release(s) between '
+             ~ junos_code_upgrade_current_version ~ ' and ' ~ junos_code_upgrade_target
+             ~ '; read the release notes of every release in between' }}

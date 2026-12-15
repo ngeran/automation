@@ -1,0 +1,160 @@
+---
+# ============================================================
+# SECTION: Phase 2 - Install (first change to the software)
+# ------------------------------------------------------------
+# Unless no_validate was requested the install validates the image against
+# the running configuration again (the same step as "request system software
+# add" on the CLI): a failed validation aborts before anything is installed.
+# The reboot is never issued by the install module: it is a separate request
+# below, so that a refused reboot or a device that never goes down is seen
+# and handled.
+# ============================================================
+- name: "8. Mark the point of no return"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_install_started: true
+  when: not junos_code_upgrade_stop
+
+- name: "8b. Install the image"
+  juniper.device.software:
+    remote_package: "{{ junos_code_upgrade_image_path }}"
+    no_copy: true
+    cleanfs: false
+    validate: "{{ junos_code_upgrade_validate }}"
+    reboot: false
+    force_host: "{{ junos_code_upgrade_force_host }}"
+    install_timeout: "{{ junos_code_upgrade_install_timeout }}"
+    version: "{{ junos_code_upgrade_target }}"
+    kwargs: "{{ {'unlink': true} if junos_code_upgrade_unlink | bool else omit }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_install_out
+  no_log: true
+  when: not junos_code_upgrade_stop
+
+- name: "8c. Record the install result"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_new_version: "{{ junos_code_upgrade_target }}"
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_install_check) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_install_check:
+      name: "Software install"
+      result: "PASS"
+      detail: "{{ junos_code_upgrade_install_out.msg | default('installed') | string | truncate(240, true, '...') }}"
+
+- name: "8d. Stop after the install when the reboot is left to the operator"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_stop: true
+    junos_code_upgrade_outcome: INSTALLED_REBOOT_PENDING
+  when:
+    - not junos_code_upgrade_stop
+    - not junos_code_upgrade_reboot | bool
+
+- name: "8e. Prepare the reboot request"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_reboot_kwargs: >-
+      {{ {'message': 'CHANGE#' ~ change_number ~ ' Junos upgrade ' ~ junos_code_upgrade_current_version ~ ' -> '
+          ~ junos_code_upgrade_target ~ ' by ' ~ junos_code_upgrade_operator}
+         | combine({'at': junos_code_upgrade_reboot_at} if junos_code_upgrade_reboot_at else {},
+                   {'both_routing_engines': true} if junos_code_upgrade_re_count | int == 2 else {}) }}
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_reboot | bool
+
+- name: "8f. Schedule the reboot for the requested time"
+  juniper.device.rpc:
+    rpcs: ["request-system-reboot"]
+    kwargs: "{{ junos_code_upgrade_reboot_kwargs }}"
+    formats: ["text"]
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_reboot_out
+  changed_when: true
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_reboot_at | length > 0
+
+- name: "8g. Record the scheduled reboot"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_reboot_check) }}"
+    junos_code_upgrade_stop: true
+    junos_code_upgrade_outcome: >-
+      {{ 'REBOOT_SCHEDULED' if not junos_code_upgrade_reboot_problem | bool else 'INSTALLED_REBOOT_PENDING' }}
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_reboot_at | length > 0
+  vars:
+    junos_code_upgrade_reboot_problem: >-
+      {{ junos_code_upgrade_reboot_out.msg | default('') is search('(?im)^\s*(error|warning:)')
+         or junos_code_upgrade_reboot_out.stdout | default('') is search('(?im)^\s*(error|warning:)')
+         or junos_code_upgrade_reboot_out.msg | default('') is search('(?i)unable to execute the rpc') }}
+    junos_code_upgrade_reboot_check:
+      name: "Reboot"
+      result: "{{ 'WARN' if junos_code_upgrade_reboot_problem | bool else 'INFO' }}"
+      detail: >-
+        {{ ('not scheduled, the device answered: '
+            ~ (junos_code_upgrade_reboot_out.msg | default('') ~ ' '
+               ~ junos_code_upgrade_reboot_out.stdout | default('')) | replace('\n', ' ') | truncate(200, true, '...'))
+           if junos_code_upgrade_reboot_problem | bool
+           else 'scheduled at ' ~ junos_code_upgrade_reboot_at ~ ' (device time); the device activates '
+                ~ junos_code_upgrade_target ~ ' when it reboots' }}
+
+- name: "8h. Wait for the requested reboot delay"
+  ansible.builtin.wait_for:
+    timeout: "{{ junos_code_upgrade_reboot_delay | int * 60 }}"
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_reboot | bool
+    - junos_code_upgrade_reboot_at | length == 0
+    - junos_code_upgrade_reboot_delay | int > 0
+
+- name: "8i. Reboot the device"
+  juniper.device.rpc:
+    rpcs: ["request-system-reboot"]
+    kwargs: "{{ junos_code_upgrade_reboot_kwargs }}"
+    formats: ["text"]
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_reboot_out
+  changed_when: true
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_reboot | bool
+    - junos_code_upgrade_reboot_at | length == 0
+
+- name: "8j. Record the reboot request"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_reboot_check) }}"
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_reboot | bool
+    - junos_code_upgrade_reboot_at | length == 0
+  vars:
+    junos_code_upgrade_reboot_problem: >-
+      {{ junos_code_upgrade_reboot_out.msg | default('') is search('(?im)^\s*(error|warning:)')
+         or junos_code_upgrade_reboot_out.stdout | default('') is search('(?im)^\s*(error|warning:)')
+         or junos_code_upgrade_reboot_out.msg | default('') is search('(?i)unable to execute the rpc') }}
+    junos_code_upgrade_reboot_check:
+      name: "Reboot"
+      result: "{{ 'WARN' if junos_code_upgrade_reboot_problem | bool else 'INFO' }}"
+      detail: >-
+        {{ ('the device answered: '
+            ~ (junos_code_upgrade_reboot_out.msg | default('') ~ ' '
+               ~ junos_code_upgrade_reboot_out.stdout | default('')) | replace('\n', ' ') | truncate(200, true, '...'))
+           if junos_code_upgrade_reboot_problem | bool
+           else 'requested now; the device activates ' ~ junos_code_upgrade_target ~ ' when it comes back' }}

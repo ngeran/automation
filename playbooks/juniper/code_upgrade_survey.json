@@ -1,0 +1,196 @@
+{
+  "name": "Junos code upgrade",
+  "description": "What to install, and how far the job is allowed to go. The variables are the same ones the playbook asks for on the command line. Device credentials come from the job template's machine credential; the username and password questions are optional.",
+  "spec": [
+    {
+      "type": "text",
+      "question_name": "Change number",
+      "question_description": "Mandatory. It names the report directory and is written into the reboot message. Example: CHG12345",
+      "variable": "change_number",
+      "required": true,
+      "min_length": 3,
+      "max_length": 64
+    },
+    {
+      "type": "text",
+      "question_name": "Image file name",
+      "question_description": "File name of the Junos image in /var/tmp on the device, for example junos-install-srxsme-mips-64-26.2R1-S2.3.tgz",
+      "variable": "image_filename",
+      "required": true,
+      "min_length": 1,
+      "max_length": 255
+    },
+    {
+      "type": "text",
+      "question_name": "Expected MD5 checksum",
+      "question_description": "The 32-character MD5 checksum the image must have. The job stops before any change when it differs.",
+      "variable": "expected_md5",
+      "required": true,
+      "min_length": 32,
+      "max_length": 32
+    },
+    {
+      "type": "text",
+      "question_name": "Expected SHA256 checksum (optional)",
+      "question_description": "64 hex characters. Verified as well when given; leave empty to check the MD5 only.",
+      "variable": "expected_sha256",
+      "required": false,
+      "min_length": 64,
+      "max_length": 64
+    },
+    {
+      "type": "text",
+      "question_name": "Target Junos version (optional)",
+      "question_description": "Leave empty to take it from the image file name. Example: 26.2R1-S2.3",
+      "variable": "target_version",
+      "required": false,
+      "max_length": 64
+    },
+    {
+      "type": "multiplechoice",
+      "question_name": "Dry run?",
+      "question_description": "yes: run every check, change nothing on the device. no: install and reboot after the approval below.",
+      "variable": "dry_run",
+      "required": true,
+      "choices": [
+        "yes",
+        "no"
+      ],
+      "default": "yes"
+    },
+    {
+      "type": "multiplechoice",
+      "question_name": "Approve the upgrade?",
+      "question_description": "A job cannot ask for confirmation while it runs. yes is required for a real install (dry_run: no); no stops the job before anything changes.",
+      "variable": "confirm_upgrade",
+      "required": true,
+      "choices": [
+        "no",
+        "yes"
+      ],
+      "default": "no"
+    },
+    {
+      "type": "multiplechoice",
+      "question_name": "Reboot after the install?",
+      "question_description": "yes: reboot, wait for the device, verify it. no: stop after the install and leave the reboot to the operator.",
+      "variable": "reboot",
+      "required": true,
+      "choices": [
+        "yes",
+        "no"
+      ],
+      "default": "yes"
+    },
+    {
+      "type": "integer",
+      "question_name": "Reboot delay (minutes)",
+      "question_description": "Minutes to wait between the end of the install and the reboot.",
+      "variable": "reboot_delay",
+      "required": true,
+      "min": 0,
+      "max": 1440,
+      "default": 0
+    },
+    {
+      "type": "text",
+      "question_name": "Scheduled reboot time (optional)",
+      "question_description": "Device time HH:MM. When given the job schedules the reboot for that time and stops; the verification must then be run by hand or by a second job.",
+      "variable": "reboot_at",
+      "required": false,
+      "max_length": 5
+    },
+    {
+      "type": "multiplechoice",
+      "question_name": "Validate the package before installing?",
+      "question_description": "yes: the device checks the image against its configuration first (about 10 minutes on a branch device). no: skip that check.",
+      "variable": "no_validate",
+      "required": true,
+      "choices": [
+        "no",
+        "yes"
+      ],
+      "default": "no"
+    },
+    {
+      "type": "multiplechoice",
+      "question_name": "Copy the image from the controller when it is missing?",
+      "question_description": "yes: the image must already be in /var/tmp on the device. no: copy it from the controller (image_local_path) over SCP when it is missing.",
+      "variable": "no_copy",
+      "required": true,
+      "choices": [
+        "yes",
+        "no"
+      ],
+      "default": "yes"
+    },
+    {
+      "type": "text",
+      "question_name": "Skip the free space check (optional)",
+      "question_description": "Leave empty. Type SKIPSPACE to skip the free space check with a warning.",
+      "variable": "skip_space_check",
+      "required": false,
+      "max_length": 32
+    },
+    {
+      "type": "multiplechoice",
+      "question_name": "Save a rescue configuration when the device has none?",
+      "question_description": "yes: run `request system configuration rescue save` when no rescue configuration exists.",
+      "variable": "save_rescue",
+      "required": true,
+      "choices": [
+        "yes",
+        "no"
+      ],
+      "default": "yes"
+    },
+    {
+      "type": "multiplechoice",
+      "question_name": "Delete the image after the install?",
+      "question_description": "Junos `unlink`: the device deletes the image from /var/tmp after a successful install.",
+      "variable": "unlink",
+      "required": true,
+      "choices": [
+        "no",
+        "yes"
+      ],
+      "default": "no"
+    },
+    {
+      "type": "multiplechoice",
+      "question_name": "Force the install on another host model?",
+      "question_description": "Junos `force-host`: ignore a host model mismatch inside the package. Lab use only.",
+      "variable": "force_host",
+      "required": true,
+      "choices": [
+        "no",
+        "yes"
+      ],
+      "default": "no"
+    },
+    {
+      "type": "text",
+      "question_name": "Junos username (optional)",
+      "question_description": "Leave empty to use the job template's machine credential (ANSIBLE_NET_USERNAME / ANSIBLE_NET_PASSWORD) or the SSH key of the execution environment.",
+      "variable": "junos_username",
+      "required": false,
+      "max_length": 64
+    },
+    {
+      "type": "password",
+      "question_name": "Junos password (optional)",
+      "question_description": "Leave empty to use the machine credential. Never written to the log or the report.",
+      "variable": "junos_password",
+      "required": false,
+      "max_length": 128
+    },
+    {
+      "type": "text",
+      "question_name": "SSH private key file (optional)",
+      "question_description": "Path of an SSH key inside the execution environment, for logins without a password.",
+      "variable": "junos_ssh_private_key_file",
+      "required": false,
+      "max_length": 255
+    }
+  ]
+}

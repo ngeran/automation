@@ -1,0 +1,197 @@
+---
+# ============================================================
+# SECTION: Phase 1 - Image on the Device (read-only unless it copies)
+# ============================================================
+- name: "3a. Check that the image matches the platform"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_platform: "{{ junos_code_upgrade_platform_result }}"
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_platform_check) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_platform_result: >-
+      {{ image_filename | junos_platform_check(junos_code_upgrade_model, junos_code_upgrade_platform_tokens,
+                                                junos_code_upgrade_platform_models) }}
+    junos_code_upgrade_platform_check:
+      name: "Image matches the platform"
+      result: "{{ junos_code_upgrade_platform_result.verdict }}"
+      detail: >-
+        {{ junos_code_upgrade_platform_result.detail }}; crypto variant {{ junos_code_upgrade_platform_result.crypto }}
+
+- name: "3b. Look for the image on the device"
+  juniper.device.command:
+    commands: ["file list {{ junos_code_upgrade_image_path }} detail"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_file_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when: not junos_code_upgrade_stop
+
+- name: "3c. Stop when the connection to the device was lost"
+  ansible.builtin.fail:
+    msg: >-
+      Lost connection to {{ junos_code_upgrade_device_host }} while looking for the image:
+      {{ junos_code_upgrade_file_out | default({}) | junos_error_text }}
+  when: junos_code_upgrade_file_out | default({}) | junos_connection_lost
+
+- name: "3d. Read the size of the image on the device"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_image_size: "{{ junos_code_upgrade_file_out | junos_file_size(image_filename) }}"
+  when: not junos_code_upgrade_stop
+
+- name: "3e. Copy the image to the device"
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_image_size is none
+    - not junos_code_upgrade_no_copy | bool
+    - not junos_code_upgrade_dry_run | bool
+  block:
+    - name: "3e1. Look for the image on the controller"
+      ansible.builtin.stat:
+        path: "{{ junos_code_upgrade_image_local }}"
+        checksum_algorithm: sha256
+      register: junos_code_upgrade_image_stat
+
+    - name: "3e2. Stop when the controller image is missing"
+      ansible.builtin.fail:
+        msg: >-
+          {{ junos_code_upgrade_image_path }} was not found on the device and {{ junos_code_upgrade_image_local }}
+          does not exist on the controller. Upload {{ image_filename }} to {{ junos_code_upgrade_image_dir }}
+          with scp, or point image_local_path at the image file.
+      when: not junos_code_upgrade_image_stat.stat.exists | default(false)
+
+    - name: "3e3. Stop when the controller image fails its checksum"
+      ansible.builtin.fail:
+        msg: >-
+          {{ junos_code_upgrade_image_local }} has the SHA256 {{ junos_code_upgrade_image_stat.stat.checksum }}
+          but {{ expected_sha256 | lower }} was expected. Do not install this file.
+      when: expected_sha256 | length > 0 and junos_code_upgrade_image_stat.stat.checksum != expected_sha256 | lower
+
+    - name: "3e4. Copy the image to the device"
+      juniper.device.file_copy:
+        action: put
+        local_dir: "{{ junos_code_upgrade_image_local | dirname }}"
+        remote_dir: "{{ junos_code_upgrade_image_dir }}"
+        file: "{{ image_filename }}"
+        protocol: scp
+        checksum: true
+        timeout: "{{ junos_code_upgrade_install_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      no_log: true
+
+    - name: "3e5. Look for the image on the device again"
+      juniper.device.command:
+        commands: ["file list {{ junos_code_upgrade_image_path }} detail"]
+        formats: text
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      register: junos_code_upgrade_file_out
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: "3e6. Stop when the connection to the device was lost"
+      ansible.builtin.fail:
+        msg: >-
+          Lost connection to {{ junos_code_upgrade_device_host }} after the copy while looking for the image:
+          {{ junos_code_upgrade_file_out | default({}) | junos_error_text }}
+      when: junos_code_upgrade_file_out | default({}) | junos_connection_lost
+
+    - name: "3e7. Read the size of the copied image"
+      ansible.builtin.set_fact:
+        junos_code_upgrade_image_size: "{{ junos_code_upgrade_file_out | junos_file_size(image_filename) }}"
+
+- name: "3f. Check the MD5 checksum of the image on the device"
+  juniper.device.command:
+    commands: ["file checksum md5 {{ junos_code_upgrade_image_path }}"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_checksum_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_md5_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_image_size is not none
+
+- name: "3g. Stop when the connection to the device was lost"
+  ansible.builtin.fail:
+    msg: >-
+      Lost connection to {{ junos_code_upgrade_device_host }} while checking the image checksum:
+      {{ junos_code_upgrade_md5_out | default({}) | junos_error_text }}
+  when: junos_code_upgrade_md5_out | default({}) | junos_connection_lost
+
+- name: "3h. Check the SHA256 checksum of the image on the device"
+  juniper.device.command:
+    commands: ["file checksum sha-256 {{ junos_code_upgrade_image_path }}"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_checksum_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_sha256_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_image_size is not none
+    - expected_sha256 | length > 0
+
+- name: "3i. Record the image checks"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_image_mb: "{{ junos_code_upgrade_image_mb_value }}"
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_image_checks) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_image_mb_value: "{{ ((junos_code_upgrade_image_size | int(0)) + 1048575) // 1048576 }}"
+    junos_code_upgrade_md5_on_device: "{{ junos_code_upgrade_md5_out.stdout | default('') | junos_checksum('md5') }}"
+    junos_code_upgrade_sha256_on_device: "{{ junos_code_upgrade_sha256_out.stdout | default('') | junos_checksum('sha256') }}"
+    junos_code_upgrade_image_checks:
+      - name: "Image on the device"
+        result: "{{ 'PASS' if junos_code_upgrade_image_size is not none else 'FAIL' }}"
+        detail: >-
+          {{ junos_code_upgrade_image_path ~ ': ' ~ junos_code_upgrade_image_mb_value ~ ' MB'
+             if junos_code_upgrade_image_size is not none
+             else (junos_code_upgrade_image_path ~ ' not found: '
+                  ~ (junos_code_upgrade_file_out.msg | default(junos_code_upgrade_file_out.stdout | default('no details'))
+                     | string | truncate(160, true, '...'))
+                  ~ '. Upload it with scp, or set no_copy=no to copy it from ' ~ junos_code_upgrade_image_local) }}
+      - name: "Image MD5 checksum"
+        result: >-
+          {{ 'PASS' if junos_code_upgrade_image_size is not none
+                      and junos_code_upgrade_md5_on_device == expected_md5 | lower else 'FAIL' }}
+        detail: >-
+          {{ 'device ' ~ junos_code_upgrade_md5_on_device ~ ', expected ' ~ (expected_md5 | lower)
+             if junos_code_upgrade_md5_on_device
+             else 'the device returned no checksum: '
+                  ~ (junos_code_upgrade_md5_out.msg | default('') | string | truncate(160, true, '...')) }}
+      - name: "Image SHA256 checksum"
+        result: >-
+          {{ 'SKIP' if expected_sha256 | length == 0
+             else ('PASS' if junos_code_upgrade_sha256_on_device == expected_sha256 | lower else 'FAIL') }}
+        detail: >-
+          {{ 'not requested' if expected_sha256 | length == 0
+             else 'device ' ~ (junos_code_upgrade_sha256_on_device or 'no checksum')
+                  ~ ', expected ' ~ (expected_sha256 | lower) }}

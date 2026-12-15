@@ -1,0 +1,83 @@
+---
+# ============================================================
+# Junos software upgrade with pre/post verification.
+#
+#   ansible-playbook -i inventories/development/hosts.yml playbooks/juniper/code_upgrade.yml
+#
+# Every input is prompted (defaults are shown) and any prompted value passed
+# with `-e name=value` skips its prompt, which is also how AWX supplies the
+# answers of playbooks/juniper/code_upgrade_survey.json. The default is a dry
+# run: all checks run, nothing is installed.
+#
+# The decision tree, the manual recovery steps and the AWX usage are in
+# docs/code_upgrade_decision_tree.md. Thresholds, formulas, retry ceilings and
+# the platform maps live in roles/junos_code_upgrade/defaults/main.yml.
+# ============================================================
+- name: Upgrade Juniper Junos Software with Pre/Post Checks
+  hosts: juniper_wan
+  serial: "{{ junos_code_upgrade_serial | default(1) }}"
+  max_fail_percentage: 0
+  gather_facts: false
+  connection: local
+  vars:
+    # The inventory sets ansible_connection: netconf for junipernetworks.junos.
+    # juniper.device opens its own PyEZ sessions, so its tasks run locally and
+    # choose their own timeout; that also lets the play survive the reboot.
+    ansible_connection: local
+  vars_prompt:
+    - name: junos_username
+      prompt: "Enter Junos username (leave blank to use ANSIBLE_NET_USERNAME, -u or the inventory user)"
+      default: ""
+      private: false
+    - name: junos_password
+      prompt: "Enter Junos password (leave blank to use an SSH key or ANSIBLE_NET_PASSWORD)"
+      default: ""
+      private: true
+    - name: change_number
+      prompt: "Enter Change Number (e.g. CHG12345)"
+      private: false
+    - name: image_filename
+      prompt: "Image file name in /var/tmp on the device (e.g. junos-install-srxsme-mips-64-26.2R1-S2.3.tgz)"
+      private: false
+    - name: expected_md5
+      prompt: "Expected MD5 checksum of the image (32 hex characters)"
+      private: false
+    - name: target_version
+      prompt: "Target Junos version (leave blank to derive it from the image file name)"
+      default: ""
+      private: false
+    - name: dry_run
+      prompt: "Dry run: run all checks and install nothing? (yes/no)"
+      default: "yes"
+      private: false
+    - name: confirm_upgrade
+      prompt: "Approve the upgrade without the interactive confirmation? (yes/no)"
+      default: "no"
+      private: false
+    - name: reboot
+      prompt: "Reboot the device after the install? (yes/no)"
+      default: "yes"
+      private: false
+    - name: reboot_delay
+      prompt: "Minutes to wait between the install and the reboot (0 = immediately)"
+      default: "0"
+      private: false
+    - name: no_validate
+      prompt: "Skip 'request system software validate'? (yes/no)"
+      default: "no"
+      private: false
+    - name: no_copy
+      prompt: "Image is already in /var/tmp? Answer no to copy a missing image from the controller (yes/no)"
+      default: "yes"
+      private: false
+    - name: skip_space_check
+      prompt: "Type SKIPSPACE to skip the free-space check, leave blank to run it"
+      default: ""
+      private: false
+    - name: save_rescue
+      prompt: "Save a rescue configuration when the device has none? (yes/no)"
+      default: "yes"
+      private: false
+
+  roles:
+    - junos_code_upgrade

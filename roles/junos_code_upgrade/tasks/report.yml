@@ -1,0 +1,108 @@
+---
+# ============================================================
+# SECTION: Report (always)
+# ------------------------------------------------------------
+# Runs after every outcome: success, clean early exit and failure. The
+# report holds the operator name and never the password. A FAILED outcome
+# ends the play with a failing task, so that ansible-playbook exits non-zero.
+# ============================================================
+- name: "List the files kept in the artifact directory"
+  ansible.builtin.find:
+    paths:
+      - "{{ junos_code_upgrade_artifact_dir | default('') }}/pre"
+      - "{{ junos_code_upgrade_artifact_dir | default('') }}/post"
+    recurse: true
+    file_type: file
+  register: junos_code_upgrade_artifact_find
+  when: junos_code_upgrade_artifact_dir | default('') | length > 0
+
+- name: "Build the report"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_report: "{{ junos_code_upgrade_report_body }}"
+  vars:
+    junos_code_upgrade_duration: "{{ now().timestamp | int - junos_code_upgrade_started | default(now().timestamp | int) | int }}"
+    junos_code_upgrade_report_body:
+      change_number: "{{ change_number | default('') }}"
+      operator: "{{ junos_code_upgrade_operator | default('') }}"
+      host: "{{ junos_code_upgrade_device_host | default(inventory_hostname) }}"
+      inventory_name: "{{ inventory_hostname }}"
+      device_hostname: "{{ junos_code_upgrade_hostname | default('') }}"
+      model: "{{ junos_code_upgrade_model | default('') }}"
+      serial_number: "{{ junos_code_upgrade_serial_number | default('') }}"
+      routing_engines: "{{ junos_code_upgrade_re_count | default(0) }}"
+      old_version: "{{ junos_code_upgrade_current_version | default('') }}"
+      new_version: "{{ junos_code_upgrade_new_version | default('') }}"
+      target_version: "{{ junos_code_upgrade_target | default('') }}"
+      image: "{{ junos_code_upgrade_image_path | default(image_filename | default('')) }}"
+      expected_md5: "{{ expected_md5 | default('') | lower }}"
+      outcome: "{{ junos_code_upgrade_outcome if junos_code_upgrade_outcome | default('') else 'FAILED' }}"
+      started: "{{ junos_code_upgrade_started_text | default('') }}"
+      ended: "{{ now(utc=true, fmt='%Y-%m-%d %H:%M:%S UTC') }}"
+      duration_seconds: "{{ junos_code_upgrade_duration | int }}"
+      duration: "{{ junos_code_upgrade_duration | junos_duration }}"
+      reboot_wait_seconds: "{{ junos_code_upgrade_reboot_wait | default(0) | int }}"
+      reboot_wait: "{{ junos_code_upgrade_reboot_wait | default(0) | junos_duration }}"
+      options:
+        dry_run: "{{ junos_code_upgrade_dry_run | default('') }}"
+        reboot: "{{ junos_code_upgrade_reboot | default('') }}"
+        reboot_delay: "{{ junos_code_upgrade_reboot_delay | default(0) }}"
+        reboot_at: "{{ junos_code_upgrade_reboot_at | default('') }}"
+        validate: "{{ junos_code_upgrade_validate | default('') }}"
+        no_copy: "{{ junos_code_upgrade_no_copy | default('') }}"
+        save_rescue: "{{ junos_code_upgrade_save_rescue | default('') }}"
+        strict_post_check: "{{ junos_code_upgrade_strict | default('') }}"
+        auto_cleanup: "{{ junos_code_upgrade_auto_cleanup | default('') }}"
+        force_host: "{{ junos_code_upgrade_force_host | default('') }}"
+        unlink: "{{ junos_code_upgrade_unlink | default('') }}"
+      checks: "{{ junos_code_upgrade_checks | default([]) }}"
+      artifacts: "{{ junos_code_upgrade_artifact_dir | default('') }}"
+      artifact_files: >-
+        {{ junos_code_upgrade_artifact_find.files | default([]) | map(attribute='path')
+           | map('regex_replace', junos_code_upgrade_artifact_dir | default('') | regex_escape ~ '/', '') | list }}
+
+- name: "Write the JSON report"
+  ansible.builtin.copy:
+    content: "{{ junos_code_upgrade_report | to_nice_json }}{{ '\n' }}"
+    dest: "{{ junos_code_upgrade_report.artifacts }}/report.json"
+    mode: "0640"
+  when: junos_code_upgrade_report.artifacts | length > 0
+
+- name: "Write the text report"
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.template', 'report.txt.j2') }}"
+    dest: "{{ junos_code_upgrade_report.artifacts }}/report.txt"
+    mode: "0640"
+  when: junos_code_upgrade_report.artifacts | length > 0
+
+- name: "Print the result"
+  ansible.builtin.debug:
+    msg: "{{ junos_code_upgrade_final_line }}"
+  vars:
+    junos_code_upgrade_report_dir: "{{ junos_code_upgrade_report.artifacts | default('') }}"
+    junos_code_upgrade_final_line: >-
+      {{ {
+           'SUCCESS': 'SUCCESS: ' ~ junos_code_upgrade_report.host ~ ' upgraded '
+                      ~ junos_code_upgrade_report.old_version ~ ' -> ' ~ junos_code_upgrade_report.new_version
+                      ~ ' in ' ~ junos_code_upgrade_report.duration ~ '. Report: ' ~ junos_code_upgrade_report_dir,
+           'ALREADY_COMPLIANT': 'DONE: ' ~ junos_code_upgrade_report.host ~ ' already runs '
+                                ~ junos_code_upgrade_report.target_version ~ '. Report: ' ~ junos_code_upgrade_report_dir,
+           'DRY_RUN_PASSED': 'DRY RUN PASSED: ' ~ junos_code_upgrade_report.host ~ ' is ready for '
+                             ~ junos_code_upgrade_report.old_version ~ ' -> ' ~ junos_code_upgrade_report.target_version
+                             ~ '; nothing was changed. Report: ' ~ junos_code_upgrade_report_dir,
+           'INSTALLED_REBOOT_PENDING': 'INSTALLED: ' ~ junos_code_upgrade_report.host ~ ' has '
+                                       ~ junos_code_upgrade_report.target_version ~ ' on disk and still runs '
+                                       ~ junos_code_upgrade_report.old_version ~ ' until it reboots. Report: '
+                                       ~ junos_code_upgrade_report_dir,
+           'REBOOT_SCHEDULED': 'REBOOT SCHEDULED at ' ~ junos_code_upgrade_report.options.reboot_at ~ ' (device time) on '
+                               ~ junos_code_upgrade_report.host ~ '. Report: ' ~ junos_code_upgrade_report_dir,
+           'FAILED': 'FAILED: ' ~ junos_code_upgrade_report.host ~ ' during change ' ~ junos_code_upgrade_report.change_number
+                     ~ ': ' ~ (junos_code_upgrade_report.checks | junos_failures | join(' | '))
+                     ~ '. Recovery steps above; report: ' ~ junos_code_upgrade_report_dir
+         }[junos_code_upgrade_report.outcome] }}
+
+- name: "Fail the play when the outcome is FAILED"
+  ansible.builtin.fail:
+    msg: >-
+      The upgrade of {{ junos_code_upgrade_report.host }} FAILED during change {{ junos_code_upgrade_report.change_number }}.
+      Read {{ junos_code_upgrade_report.artifacts }}/report.txt and the recovery steps above.
+  when: junos_code_upgrade_report.outcome == 'FAILED'

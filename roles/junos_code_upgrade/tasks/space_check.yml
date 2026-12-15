@@ -1,0 +1,172 @@
+---
+# ============================================================
+# SECTION: Phase 1 - Free Space (read-only unless auto_cleanup)
+# ------------------------------------------------------------
+# The requirement per path comes from junos_code_upgrade_space_mounts:
+# image size x space_factor + space_margin_mb on the partitions that receive
+# the extracted package, fixed minimums on the small system partitions.
+# ============================================================
+- name: "6a. Read the mount table of the device"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_storage: >-
+      {{ junos_code_upgrade_health['show system storage'].stdout | default('') | junos_storage }}
+  when:
+    - not junos_code_upgrade_stop
+    - skip_space_check | upper != junos_code_upgrade_skip_word | upper
+
+- name: "6b. Stop when the mount table could not be read"
+  ansible.builtin.fail:
+    msg: >-
+      The output of `show system storage` could not be read as a mount table, so the free space on
+      {{ junos_code_upgrade_device_host }} is unknown. Check the command output, or skip the check deliberately
+      with skip_space_check={{ junos_code_upgrade_skip_word }}.
+  when:
+    - not junos_code_upgrade_stop
+    - skip_space_check | upper != junos_code_upgrade_skip_word | upper
+    - junos_code_upgrade_storage | default([]) | length == 0
+
+- name: "6c. Judge the free space against the requirement"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_space: >-
+      {{ junos_code_upgrade_storage | junos_space_check(junos_code_upgrade_image_dir, junos_code_upgrade_image_mb,
+                                                        junos_code_upgrade_image_size is none,
+                                                        junos_code_upgrade_space_mounts, junos_code_upgrade_space_factor,
+                                                        junos_code_upgrade_space_margin_mb) }}
+  when:
+    - not junos_code_upgrade_stop
+    - skip_space_check | upper != junos_code_upgrade_skip_word | upper
+
+- name: "6d. Make room when the device is short of space"
+  when:
+    - not junos_code_upgrade_stop
+    - skip_space_check | upper != junos_code_upgrade_skip_word | upper
+    - not junos_code_upgrade_space.ok
+  # The cleanup preview is read-only, so a dry run shows it too; the real cleanup never runs in a dry run.
+  vars:
+    junos_code_upgrade_cleanup_for_real: >-
+      {{ junos_code_upgrade_auto_cleanup | bool and not junos_code_upgrade_dry_run | bool }}
+  block:
+    - name: "6d1. Show what a storage cleanup would remove"
+      juniper.device.command:
+        commands: ["request system storage cleanup dry-run"]
+        formats: text
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      register: junos_code_upgrade_cleanup_dry_run_out
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: "6d2. Keep the cleanup preview with the artifacts"
+      ansible.builtin.copy:
+        content: >-
+          {{ junos_code_upgrade_cleanup_dry_run_out.stdout
+             | default(junos_code_upgrade_cleanup_dry_run_out.msg | default('')) }}{{ '\n' }}
+        dest: "{{ junos_code_upgrade_artifact_dir }}/pre/storage_cleanup_dry_run.txt"
+        mode: "0640"
+
+    - name: "6d3. Clean the storage when that was requested"
+      juniper.device.command:
+        commands: ["request system storage cleanup"]
+        formats: text
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      register: junos_code_upgrade_cleanup_out
+      changed_when: true
+      failed_when: false
+      no_log: true
+      when: junos_code_upgrade_cleanup_for_real
+
+    - name: "6d4. Stop when the connection to the device was lost"
+      ansible.builtin.fail:
+        msg: >-
+          Lost connection to {{ junos_code_upgrade_device_host }} while cleaning the storage:
+          {{ junos_code_upgrade_cleanup_out | default({}) | junos_error_text }}
+      when: junos_code_upgrade_cleanup_out | default({}) | junos_connection_lost
+
+    - name: "6d5. Look for the image again after the cleanup"
+      juniper.device.command:
+        commands: ["file list {{ junos_code_upgrade_image_path }} detail"]
+        formats: text
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      register: junos_code_upgrade_file_out
+      changed_when: false
+      failed_when: false
+      no_log: true
+      when: junos_code_upgrade_cleanup_for_real
+
+    - name: "6d6. Stop when the cleanup removed the image"
+      ansible.builtin.fail:
+        msg: >-
+          `request system storage cleanup` removed {{ junos_code_upgrade_image_path }}: it deletes temporary
+          files in {{ junos_code_upgrade_image_dir }}. Upload the image again and re-run the upgrade.
+      when:
+        - junos_code_upgrade_cleanup_for_real
+        - junos_code_upgrade_file_out | junos_file_size(image_filename) is none
+
+    - name: "6d7. Read the mount table again after the cleanup"
+      juniper.device.command:
+        commands: ["show system storage"]
+        formats: text
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      register: junos_code_upgrade_storage_out
+      changed_when: false
+      failed_when: false
+      no_log: true
+      when: junos_code_upgrade_cleanup_for_real
+
+    - name: "6d8. Judge the free space again after the cleanup"
+      ansible.builtin.set_fact:
+        junos_code_upgrade_storage: "{{ junos_code_upgrade_storage_out.stdout | default('') | junos_storage }}"
+        junos_code_upgrade_space: >-
+          {{ junos_code_upgrade_storage_out.stdout | default('') | junos_storage
+             | junos_space_check(junos_code_upgrade_image_dir, junos_code_upgrade_image_mb, junos_code_upgrade_image_size is none,
+                                 junos_code_upgrade_space_mounts, junos_code_upgrade_space_factor,
+                                 junos_code_upgrade_space_margin_mb) }}
+      when:
+        - junos_code_upgrade_cleanup_for_real
+        - junos_code_upgrade_storage_out.stdout | default('') | junos_storage | length > 0
+
+- name: "6e. Record the free space"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_space_checks) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_cleanup_for_real: "{{ auto_cleanup | bool and not junos_code_upgrade_dry_run | bool }}"
+    junos_code_upgrade_space_skipped: "{{ skip_space_check | upper == junos_code_upgrade_skip_word | upper }}"
+    junos_code_upgrade_space_view: "{{ junos_code_upgrade_space | default({}) }}"
+    junos_code_upgrade_space_checks:
+      - name: "Free space"
+        result: >-
+          {{ 'WARN' if junos_code_upgrade_space_skipped
+             else ('PASS' if junos_code_upgrade_space_view.ok | default(false) else 'FAIL') }}
+        detail: >-
+          {{ 'skipped on request (skip_space_check): the free space was not checked'
+             if junos_code_upgrade_space_skipped
+             else (junos_code_upgrade_space_view.checks | default([]) | junos_space_lines | join('; ')) }}
+      - name: "Storage cleanup"
+        result: "INFO"
+        detail: >-
+          {{ 'the requirement is met on every checked mount' if junos_code_upgrade_space_view.ok | default(true)
+             else ('request system storage cleanup was run (auto_cleanup)'
+                   if junos_code_upgrade_cleanup_for_real
+                   else 'only `request system storage cleanup dry-run` was run; free the space manually'
+                        ~ ' or set auto_cleanup=true') }}

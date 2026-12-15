@@ -1,0 +1,305 @@
+---
+# ============================================================
+# SECTION: Phase 1 - Approval and Rollback Safety (first changes)
+# ------------------------------------------------------------
+# Nothing below this banner runs while a pre-verification check failed.
+# The approval comes first; only an approved run saves a rescue
+# configuration, annotates the commit history and validates the package.
+# ============================================================
+- name: "Stop when the pre-verification failed"
+  ansible.builtin.fail:
+    msg: >-
+      Pre-verification failed for {{ junos_code_upgrade_device_host }} ({{ junos_code_upgrade_model }}); nothing was
+      changed on the device: {{ junos_code_upgrade_checks | junos_failures | join(' | ') }}
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_checks | junos_failures | length > 0
+
+- name: "Show the upgrade plan"
+  ansible.builtin.debug:
+    msg:
+      - "Device {{ junos_code_upgrade_device_host }}: {{ junos_code_upgrade_hostname }} {{ junos_code_upgrade_model }},
+         serial {{ junos_code_upgrade_serial_number }}, {{ junos_code_upgrade_re_count }} Routing Engine(s)"
+      - "Version {{ junos_code_upgrade_current_version }} -> {{ junos_code_upgrade_target }}"
+      - "Image {{ junos_code_upgrade_image_path }} ({{ junos_code_upgrade_image_mb }} MB), MD5 {{ expected_md5 | lower }}"
+      - "Mode: {{ junos_code_upgrade_plan_mode }}"
+      - "Keep the device powered during the install: some platforms (SRX branch) also update their boot loader."
+      - "Checks so far: {{ junos_code_upgrade_plan_pass }} passed, {{ junos_code_upgrade_plan_warn }} warning(s),
+         {{ junos_code_upgrade_plan_fail }} failed"
+  when:
+    - not junos_code_upgrade_stop
+    - not junos_code_upgrade_dry_run | bool
+  vars:
+    junos_code_upgrade_plan_mode: >-
+      {{ 'install only; the reboot is left to the operator' if not junos_code_upgrade_reboot | bool
+         else ('reboot scheduled at ' ~ junos_code_upgrade_reboot_at if junos_code_upgrade_reboot_at
+               else ('reboot ' ~ junos_code_upgrade_reboot_delay ~ ' minute(s) after the install'
+                     if junos_code_upgrade_reboot_delay | int > 0 else 'install and reboot')) }}
+    junos_code_upgrade_plan_pass: "{{ junos_code_upgrade_checks | selectattr('result', 'equalto', 'PASS') | list | length }}"
+    junos_code_upgrade_plan_warn: "{{ junos_code_upgrade_checks | selectattr('result', 'equalto', 'WARN') | list | length }}"
+    junos_code_upgrade_plan_fail: "{{ junos_code_upgrade_checks | selectattr('result', 'equalto', 'FAIL') | list | length }}"
+
+- name: "Ask for the operator's approval"
+  ansible.builtin.pause:
+    prompt: >-
+      Type {{ junos_code_upgrade_confirm_word }} to install {{ image_filename }} on {{ junos_code_upgrade_device_host }}
+      and continue. Any other input stops the run before anything changes:
+  register: junos_code_upgrade_approval
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_interactive | bool
+    - not junos_code_upgrade_dry_run | bool
+    - not junos_code_upgrade_confirmed | bool
+
+- name: "Stop when the upgrade was not approved"
+  ansible.builtin.fail:
+    msg: >-
+      The upgrade of {{ junos_code_upgrade_device_host }} was not approved, so nothing was changed on the device.
+      Type {{ junos_code_upgrade_confirm_word }} at the prompt of an interactive run, or pass confirm_upgrade=yes
+      (AWX: answer yes to the survey question) to approve it in advance.
+  when:
+    - not junos_code_upgrade_stop
+    - not junos_code_upgrade_dry_run | bool
+    - not junos_code_upgrade_approved | bool
+  vars:
+    junos_code_upgrade_approved: >-
+      {{ junos_code_upgrade_confirmed | bool
+         or (junos_code_upgrade_interactive | bool
+             and junos_code_upgrade_approval.user_input | default('') | trim == junos_code_upgrade_confirm_word) }}
+
+- name: "Look for a rescue configuration"
+  juniper.device.command:
+    commands: ["show system configuration rescue"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_rescue_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when: not junos_code_upgrade_stop
+
+- name: "Stop when the connection to the device was lost"
+  ansible.builtin.fail:
+    msg: >-
+      Lost connection to {{ junos_code_upgrade_device_host }} while reading the rescue configuration:
+      {{ junos_code_upgrade_rescue_out | default({}) | junos_error_text }}
+  when: junos_code_upgrade_rescue_out | default({}) | junos_connection_lost
+
+- name: "Save a rescue configuration when the device has none"
+  juniper.device.command:
+    commands: ["request system configuration rescue save"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_rescue_save_out
+  changed_when: true
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - not junos_code_upgrade_dry_run | bool
+    - junos_code_upgrade_save_rescue | bool
+    - junos_code_upgrade_rescue_out.stdout | default('') is search('(?i)no rescue configuration')
+
+- name: "Stop when the connection to the device was lost"
+  ansible.builtin.fail:
+    msg: >-
+      Lost connection to {{ junos_code_upgrade_device_host }} while saving the rescue configuration:
+      {{ junos_code_upgrade_rescue_save_out | default({}) | junos_error_text }}
+  when: junos_code_upgrade_rescue_save_out | default({}) | junos_connection_lost
+
+- name: "Back up the running system to the alternate partition"
+  juniper.device.command:
+    commands: ["{{ junos_code_upgrade_snapshot_command }}"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_snapshot_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_snapshot_out
+  changed_when: true
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_snapshot | bool
+    - not junos_code_upgrade_dry_run | bool
+
+- name: "Stop when the connection to the device was lost"
+  ansible.builtin.fail:
+    msg: >-
+      Lost connection to {{ junos_code_upgrade_device_host }} while writing the system snapshot:
+      {{ junos_code_upgrade_snapshot_out | default({}) | junos_error_text }}
+  when: junos_code_upgrade_snapshot_out | default({}) | junos_connection_lost
+
+- name: "Write the change number into the commit history"
+  when: not junos_code_upgrade_stop
+  block:
+    - name: "Record the change with an empty commit"
+      juniper.device.config:
+        lines: []
+        commit: true
+        commit_empty_changes: true
+        comment: >-
+          CHANGE#{{ change_number }} Junos upgrade {{ junos_code_upgrade_current_version }} ->
+          {{ junos_code_upgrade_target }} by {{ junos_code_upgrade_operator }}
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      register: junos_code_upgrade_annotation_out
+      no_log: true
+      when: not junos_code_upgrade_dry_run | bool
+  rescue:
+    # The annotation is a convenience for `show system commit`; a device that
+    # refuses an empty commit must not stop the upgrade.
+    - name: "Record why the change number could not be annotated"
+      ansible.builtin.set_fact:
+        junos_code_upgrade_annotation_error: "{{ ansible_failed_result.msg | default('commit failed') | string | truncate(200, true, '...') }}"
+
+- name: "Record the rollback safety"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_safety_checks) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_rescue_missing: >-
+      {{ junos_code_upgrade_rescue_out.stdout | default('') is search('(?i)no rescue configuration') }}
+    junos_code_upgrade_rescue_save_problem: >-
+      {{ junos_code_upgrade_rescue_save_out.msg | default('') is search('(?i)unable to execute the command')
+         or junos_code_upgrade_rescue_save_out.stdout | default('') is search('(?im)^\s*(error|warning:)') }}
+    junos_code_upgrade_snapshot_problem: >-
+      {{ junos_code_upgrade_snapshot_out.msg | default('') is search('(?i)unable to execute the command')
+         or junos_code_upgrade_snapshot_out.stdout | default('') is search('(?im)^\s*error') }}
+    junos_code_upgrade_safety_checks:
+      - name: "Rescue configuration"
+        result: >-
+          {{ 'SKIP' if junos_code_upgrade_dry_run | bool and junos_code_upgrade_rescue_missing
+             else ('WARN' if (junos_code_upgrade_rescue_missing and not junos_code_upgrade_save_rescue | bool)
+                              or junos_code_upgrade_rescue_save_problem else 'PASS') }}
+        detail: >-
+          {{ ('dry run: the device has no rescue configuration; a real run saves one when save_rescue is yes'
+              if junos_code_upgrade_rescue_missing else 'present (dry run: nothing was written)')
+             if junos_code_upgrade_dry_run | bool
+             else ('the device had no rescue configuration; one was saved now'
+                   if junos_code_upgrade_rescue_missing and junos_code_upgrade_save_rescue | bool
+                   and not junos_code_upgrade_rescue_save_problem
+                   else ('the device has no rescue configuration and save_rescue is no'
+                         if junos_code_upgrade_rescue_missing and not junos_code_upgrade_save_rescue | bool
+                         else ('could not save a rescue configuration: '
+                               ~ (junos_code_upgrade_rescue_save_out.msg | default('')
+                                  ~ ' ' ~ junos_code_upgrade_rescue_save_out.stdout | default('') | replace('\n', ' ')
+                                  | truncate(200, true, '...'))
+                               if junos_code_upgrade_rescue_save_problem else 'present'))) }}
+      - name: "System snapshot"
+        result: >-
+          {{ 'SKIP' if not (junos_code_upgrade_snapshot | bool and not junos_code_upgrade_dry_run | bool)
+             else ('WARN' if junos_code_upgrade_snapshot_problem else 'PASS') }}
+        detail: >-
+          {{ 'not requested (junos_code_upgrade_snapshot)' if not junos_code_upgrade_snapshot | bool
+             else ('dry run: nothing was written' if junos_code_upgrade_dry_run | bool
+                   else (junos_code_upgrade_snapshot_out.stdout | default(junos_code_upgrade_snapshot_out.msg | default(''))
+                         | replace('\n', ' ') | truncate(200, true, '...'))) }}
+      - name: "Change number annotation"
+        result: >-
+          {{ 'SKIP' if junos_code_upgrade_dry_run | bool
+             else ('WARN' if junos_code_upgrade_annotation_error | default('') else 'PASS') }}
+        detail: >-
+          {{ 'dry run: nothing was written' if junos_code_upgrade_dry_run | bool
+             else (junos_code_upgrade_annotation_error | default('')
+                  or 'empty commit with the change number written to the commit history') }}
+
+- name: "Capture the pre-upgrade baseline"
+  ansible.builtin.include_tasks: collect_state.yml
+  vars:
+    junos_code_upgrade_state_label: "Pre-check"
+    junos_code_upgrade_state_fact: junos_code_upgrade_state_before
+    junos_code_upgrade_state_dir: "{{ junos_code_upgrade_artifact_dir }}/pre"
+  when: not junos_code_upgrade_stop
+
+- name: "Validate the package on the device"
+  juniper.device.command:
+    commands: ["request system software validate {{ junos_code_upgrade_image_path }}"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_validate_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_validate_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_validate | bool
+
+- name: "Stop when the connection to the device was lost"
+  ansible.builtin.fail:
+    msg: >-
+      Lost connection to {{ junos_code_upgrade_device_host }} while validating the package:
+      {{ junos_code_upgrade_validate_out | default({}) | junos_error_text }}
+  when: junos_code_upgrade_validate_out | default({}) | junos_connection_lost
+
+- name: "Record the package validation"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_validation_checks) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    # A refused command reports in msg (failed_when is false); a rejected package reports in the output.
+    junos_code_upgrade_validate_text: >-
+      {{ junos_code_upgrade_validate_out.msg | default('') ~ '\n' ~ (junos_code_upgrade_validate_out.stdout | default('')) }}
+    junos_code_upgrade_validate_rejected: >-
+      {{ junos_code_upgrade_validate_text is search('(?i)unable to execute the command')
+         or junos_code_upgrade_validate_out.stdout | default('') is search('(?im)^\s*(protocol: operation-failed|error)') }}
+    junos_code_upgrade_validate_succeeded: >-
+      {{ junos_code_upgrade_validate_out.stdout | default('') is search('(?i)validation succeeded') }}
+    junos_code_upgrade_validate_stale_lock: >-
+      {{ junos_code_upgrade_validate_text is search('(?i)another package installation') }}
+    junos_code_upgrade_validation_checks:
+      - name: "Package validation"
+        result: "{{ 'SKIP' if not junos_code_upgrade_validate | bool
+                    else ('FAIL' if junos_code_upgrade_validate_rejected | bool
+                          else ('PASS' if junos_code_upgrade_validate_succeeded | bool else 'WARN')) }}"
+        detail: >-
+          {{ 'skipped on request (no_validate)' if not junos_code_upgrade_validate | bool
+             else (('rejected by the device: '
+                    ~ (junos_code_upgrade_validate_out.msg | default('') ~ ' '
+                       ~ junos_code_upgrade_validate_out.stdout | default('') | replace('\n', ' '))
+                   | truncate(300, true, '...')
+                    ~ ('; the device believes another package installation is in progress: wait for it to finish'
+                       ' or clear the stale request, then re-run' if junos_code_upgrade_validate_stale_lock | bool else ''))
+                   if junos_code_upgrade_validate_rejected | bool
+                   else ('the device accepts ' ~ junos_code_upgrade_image_path
+                         if junos_code_upgrade_validate_succeeded | bool
+                         else 'the device returned no confirmation; the install validates the image again')) }}
+
+- name: "Stop when the package validation failed"
+  ansible.builtin.fail:
+    msg: >-
+      The device rejected {{ junos_code_upgrade_image_path }} on {{ junos_code_upgrade_device_host }}; nothing was
+      installed: {{ junos_code_upgrade_checks | junos_failures | join(' | ') }}
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_checks | junos_failures | length > 0
+
+- name: "Stop after the dry run"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_stop: true
+    junos_code_upgrade_outcome: DRY_RUN_PASSED
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_dry_run | bool

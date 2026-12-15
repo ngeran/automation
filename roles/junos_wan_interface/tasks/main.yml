@@ -14,6 +14,23 @@
   ansible.builtin.meta: end_host
   when: target_interfaces | length == 0
 
+- name: Read interface list to verify target ports exist
+  junipernetworks.junos.junos_command:
+    commands:
+      - show interfaces terse
+  register: junos_wan_interface_preflight_interfaces
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+
+- name: Fail if a target interface does not exist on the switch
+  ansible.builtin.fail:
+    msg: >-
+      Target interface(s) not present on {{ inventory_hostname }}
+      (checked via 'show interfaces terse'): {{ junos_wan_interface_missing_ports | join(', ') }}.
+      Nothing was changed.
+  when: junos_wan_interface_missing_ports | length > 0
+
 - name: Pre-check existing interface and protocol configurations
   # junos_command drops everything after "|" and fails with a misleading
   # "Display format 'set' is not supported" on an empty subtree, so fetch the
@@ -47,6 +64,26 @@
         }) -%}
       {%- endfor -%}
       {{ out }}
+
+- name: Dry-run the WAN interface configuration before prompting
+  block:
+    - name: Dry-run WAN interface template configuration
+      junipernetworks.junos.junos_config:
+        src: wan_interface_dry_run.j2
+        src_format: set
+      check_mode: true
+      diff: true
+      register: junos_wan_interface_dry_run_result
+      vars:
+        ansible_user: "{{ junos_username }}"
+        ansible_password: "{{ junos_password }}"
+  rescue:
+    - name: Stop when the switch rejects the dry-run configuration
+      ansible.builtin.fail:
+        msg: >-
+          Dry run of the WAN interface configuration failed on {{ inventory_hostname }}:
+          {{ ansible_failed_result['msg'] | default('see the task output above') }}.
+          Nothing was changed.
 
 - name: Ask whether to keep or delete existing interface configuration
   ansible.builtin.pause:
@@ -116,10 +153,47 @@
        | map(attribute='user_input')
        | first | default('')) != 'YES'
 
+- name: Read the commit history before making changes
+  junipernetworks.junos.junos_command:
+    rpcs:
+      - get-commit-information
+    display: json
+  register: junos_wan_interface_commit_history
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+
+- name: Fail if another confirmed commit is already pending
+  ansible.builtin.fail:
+    msg: >-
+      A confirmed commit is already pending on {{ inventory_hostname }}
+      ({{ junos_wan_interface_commit_entries[0]['dt'] }} by {{ junos_wan_interface_commit_entries[0]['user'] }}
+      via {{ junos_wan_interface_commit_entries[0]['client'] }}:
+      {{ junos_wan_interface_commit_entries[0]['comment'] }}).
+      Confirm or roll it back before running this playbook. Nothing was changed.
+  when:
+    - junos_wan_interface_commit_entries | length > 0
+    - "'commit confirmed, rollback in' in junos_wan_interface_commit_entries[0]['comment']"
+
+- name: Record the newest commit as the run marker
+  ansible.builtin.set_fact:
+    junos_wan_interface_commit_marker: >-
+      {{ junos_wan_interface_commit_entries[0]['dt'] if (junos_wan_interface_commit_entries | length > 0) else '' }}
+
 - name: Save the current configuration before changing anything
   junipernetworks.junos.junos_config:
     backup: true
   register: junos_wan_interface_backup_result
+  vars:
+    ansible_user: "{{ junos_username }}"
+    ansible_password: "{{ junos_password }}"
+
+- name: Read the configuration right before making changes
+  junipernetworks.junos.junos_command:
+    rpcs:
+      - get-configuration
+    display: set
+  register: junos_wan_interface_config_before
   vars:
     ansible_user: "{{ junos_username }}"
     ansible_password: "{{ junos_password }}"
@@ -154,6 +228,26 @@
         ansible_user: "{{ junos_username }}"
         ansible_password: "{{ junos_password }}"
 
+    - name: Verify the applied configuration matches the template
+      junipernetworks.junos.junos_config:
+        src: wan_interface.j2
+      check_mode: true
+      diff: true
+      register: junos_wan_interface_verify_result
+      vars:
+        ansible_user: "{{ junos_username }}"
+        ansible_password: "{{ junos_password }}"
+
+    - name: Fail if the switch configuration still differs from the template
+      ansible.builtin.assert:
+        that:
+          - not ((junos_wan_interface_verify_result | default({})).get('changed', false) | bool)
+        fail_msg: >-
+          Post-apply verification failed on {{ inventory_hostname }}:
+          re-applying the template in check mode still reports a difference.
+          See the diff output above.
+        success_msg: "Post-apply verification passed on {{ inventory_hostname }}: switch matches the template."
+
     - name: Post-check interface configuration and protocol participation
       junipernetworks.junos.junos_command:
         commands: "{{ ['show configuration interfaces ' ~ item] + junos_wan_interface_post_check_commands }}"
@@ -176,47 +270,176 @@
         result: "{{ item.0 }}"
         check_index: "{{ item.1 }}"
 
+    - name: Read the commit history before confirming
+      junipernetworks.junos.junos_command:
+        rpcs:
+          - get-commit-information
+        display: json
+      register: junos_wan_interface_commit_history
+      vars:
+        ansible_user: "{{ junos_username }}"
+        ansible_password: "{{ junos_password }}"
+
     - name: Confirm the committed change before the revert timer expires
       junipernetworks.junos.junos_config:
         confirm_commit: true
       when: junos_wan_interface_commits_made | int > 0
+      register: junos_wan_interface_confirm_result
       vars:
         ansible_user: "{{ junos_username }}"
         ansible_password: "{{ junos_password }}"
 
   rescue:
-    - name: Roll back the commits of this run
-      junipernetworks.junos.junos_config:
-        rollback: "{{ junos_wan_interface_commits_made }}"
-        comment: "CHANGE#{{ change_number }} Rollback after failed run"
-      when: junos_wan_interface_commits_made | int > 0
-      register: junos_wan_interface_rollback_result
-      failed_when: false
-      vars:
-        ansible_user: "{{ junos_username }}"
-        ansible_password: "{{ junos_password }}"
+    # Save the outer failure before nested rescue blocks can overwrite ansible_failed_task/result.
+    - name: Record the task that failed
+      ansible.builtin.set_fact:
+        junos_wan_interface_failed_task_name: "{{ ansible_failed_task['name'] | default('Unknown task') }}"
+        junos_wan_interface_failed_task_msg: "{{ ansible_failed_result['msg'] | default('see the task output above') }}"
+        junos_wan_interface_rescue_history_ok: true
+        junos_wan_interface_rollback_succeeded: false
+
+    # Nested block/rescue catches both fail_json and unhandled ConnectionError from junos_command
+    # (which bypasses failed_when: false under ansible.netcommon's in-process module runner).
+    - name: Read the commit history before deciding on rollback
+      block:
+        - name: Read the commit history in rescue
+          junipernetworks.junos.junos_command:
+            rpcs:
+              - get-commit-information
+            display: json
+          register: junos_wan_interface_commit_history
+          vars:
+            ansible_user: "{{ junos_username }}"
+            ansible_password: "{{ junos_password }}"
+      rescue:
+        - name: Note that the commit history could not be read in rescue
+          ansible.builtin.set_fact:
+            junos_wan_interface_rescue_history_ok: false
+
+    - name: Attempt automatic rollback when only this run committed
+      when: junos_wan_interface_can_rollback | bool
+      block:
+        - name: Roll back the commits of this run
+          junipernetworks.junos.junos_config:
+            rollback: "{{ junos_wan_interface_rollback_depth | int }}"
+            comment: "CHANGE#{{ change_number }} Rollback after failed run"
+          register: junos_wan_interface_rollback_result
+          vars:
+            ansible_user: "{{ junos_username }}"
+            ansible_password: "{{ junos_password }}"
+
+        - name: Record that the automatic rollback succeeded
+          ansible.builtin.set_fact:
+            junos_wan_interface_rollback_succeeded: >-
+              {{ (junos_wan_interface_rollback_result | default({}))['changed'] | default(false) | bool }}
+      rescue:
+        - name: Note that the automatic rollback failed
+          ansible.builtin.set_fact:
+            junos_wan_interface_rollback_succeeded: false
 
     - name: Stop with the failure and the rollback outcome
       ansible.builtin.fail:
         msg: >-
-          {{ ansible_failed_task['name'] }} failed on {{ inventory_hostname }}:
-          {{ ansible_failed_result['msg'] | default('see the task output above') }}.
+          {{ junos_wan_interface_failed_task_name }} failed on {{ inventory_hostname }}:
+          {{ junos_wan_interface_failed_task_msg }}.
+          {% if not junos_wan_interface_rescue_history_ok -%}
+          Could not read the switch's commit history, so no automatic rollback was attempted.
+          Check 'show system commit' on {{ inventory_hostname }}; any pending confirmed commit reverts in
+          {{ junos_wan_interface_confirm_minutes }} minutes, or run playbooks/juniper/wan_interfaces_rollback.yml.
+          {% elif not junos_wan_interface_marker_found -%}
+          Starting commit marker ({{ junos_wan_interface_commit_marker }}) was not found in the switch's commit history,
+          so no automatic rollback was attempted. Check 'show system commit' on {{ inventory_hostname }};
+          any pending confirmed commit reverts in {{ junos_wan_interface_confirm_minutes }} minutes,
+          or run playbooks/juniper/wan_interfaces_rollback.yml.
+          {% elif junos_wan_interface_commits_since_marker | length == 0 -%}
+          Commits made by this run: 0.
+          The switch's commit history shows no commit from this run. Nothing was committed, nothing to roll back.
+          {% elif not (junos_wan_interface_can_rollback | bool) -%}
           Commits made by this run: {{ junos_wan_interface_commits_made }}.
-          {{ 'The device is back at its configuration from before this run.'
-             if ((junos_wan_interface_rollback_result | default({}))['changed'] | default(false))
-             else ('Junos reverts the commit(s) itself in ' ~ junos_wan_interface_confirm_minutes
-                   ~ ' minutes; otherwise run playbooks/juniper/wan_interfaces_rollback.yml.'
-                   ~ ' After a delete run the timer may only undo the apply; the rollback playbook'
-                   ~ ' reaches the state before the run.'
-                   if (junos_wan_interface_commits_made | int > 0)
-                   else 'Nothing was committed, nothing to roll back.') }}
+          Automatic rollback skipped because the commit history contains commit(s) not belonging to this run:
+          {{ junos_wan_interface_commits_since_marker_lines | join('; ') }}.
+          Junos reverts any pending confirmed commit in {{ junos_wan_interface_confirm_minutes }} minutes;
+          check 'show system commit' and run playbooks/juniper/wan_interfaces_rollback.yml if needed.
+          {% elif junos_wan_interface_rollback_succeeded | bool -%}
+          Commits made by this run: {{ junos_wan_interface_commits_made }}.
+          Rolled back {{ junos_wan_interface_rollback_depth }} commit(s).
+          The device is back at its configuration from before this run.
+          {% else -%}
+          Commits made by this run: {{ junos_wan_interface_commits_made }}.
+          Automatic rollback failed.
+          Junos reverts the commit(s) itself in {{ junos_wan_interface_confirm_minutes }} minutes;
+          otherwise run playbooks/juniper/wan_interfaces_rollback.yml.
+          After a delete run the timer may only undo the apply; the rollback playbook reaches the state before the run.
+          {% endif %}
 
   always:
+    - name: Refresh the commit history for the summary
+      block:
+        - name: Read the commit history for the report
+          junipernetworks.junos.junos_command:
+            rpcs:
+              - get-commit-information
+            display: json
+          register: junos_wan_interface_commit_history
+          vars:
+            ansible_user: "{{ junos_username }}"
+            ansible_password: "{{ junos_password }}"
+
+        - name: Record that the final commit history read succeeded
+          ansible.builtin.set_fact:
+            junos_wan_interface_report_history_ok: true
+      rescue:
+        - name: Note that the final commit history read failed
+          ansible.builtin.set_fact:
+            junos_wan_interface_report_history_ok: false
+
+    - name: Read the configuration after the run for the report
+      block:
+        - name: Read the configuration after the run
+          junipernetworks.junos.junos_command:
+            rpcs:
+              - get-configuration
+            display: set
+          register: junos_wan_interface_config_after
+          vars:
+            ansible_user: "{{ junos_username }}"
+            ansible_password: "{{ junos_password }}"
+
+        - name: Record that the post-run configuration read succeeded
+          ansible.builtin.set_fact:
+            junos_wan_interface_report_config_ok: true
+      rescue:
+        - name: Note that the post-run configuration read failed
+          ansible.builtin.set_fact:
+            junos_wan_interface_report_config_ok: false
+
+    - name: Read target interface link states for the report
+      block:
+        - name: Read interface states after the run
+          junipernetworks.junos.junos_command:
+            commands:
+              - show interfaces terse
+          register: junos_wan_interface_interfaces_after
+          vars:
+            ansible_user: "{{ junos_username }}"
+            ansible_password: "{{ junos_password }}"
+
+        - name: Record that the interface state read succeeded
+          ansible.builtin.set_fact:
+            junos_wan_interface_report_state_ok: true
+      rescue:
+        - name: Note that the interface state read failed
+          ansible.builtin.set_fact:
+            junos_wan_interface_report_state_ok: false
+
+    - name: Report configuration changes and interface states
+      ansible.builtin.debug:
+        msg: "{{ junos_wan_interface_report_lines }}"
+
     - name: Summarise the run
       ansible.builtin.debug:
         msg: >-
           Interfaces: {{ target_interfaces | join(', ') }}.
           Backup: {{ (junos_wan_interface_backup_result | default({}))['backup_path'] | default('none') }}.
-          Commits made: {{ junos_wan_interface_commits_made }}.
-          {{ 'Change applied and confirmed.' if (ansible_failed_task is not defined)
-             else 'Run failed; see the messages above.' }}
+          Commits made: {{ junos_wan_interface_commits_made if (junos_wan_interface_report_history_ok | default(true)) else 'unknown (history unreadable)' }}.
+          {{ 'Change applied and confirmed.' if (junos_wan_interface_failed_task_name is not defined) else 'Run failed; see the messages above.' }}

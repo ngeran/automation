@@ -1,0 +1,98 @@
+---
+# ============================================================
+# SECTION: State Capture (included for the pre and the post check)
+# ------------------------------------------------------------
+# Include variables:
+#   junos_code_upgrade_state_label  'Pre-check' or 'Post-check' (task names)
+#   junos_code_upgrade_state_fact   name of the fact that receives the parsed state;
+#                                   a second fact with the suffix _raw receives the
+#                                   per-command results of the same capture
+#   junos_code_upgrade_state_dir    artifact directory that receives the output
+# The capture never fails the play: a command that fails is recorded as a
+# failed entry, a lost connection is the only reason to stop.
+# ============================================================
+- name: "Read the state of the device ({{ junos_code_upgrade_state_label }})"
+  juniper.device.command:
+    commands: "{{ junos_code_upgrade_state_commands }}"
+    formats: text
+    timeout: "{{ junos_code_upgrade_state_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_state_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: "Stop when the connection to the device was lost ({{ junos_code_upgrade_state_label }})"
+  ansible.builtin.fail:
+    msg: >-
+      Lost connection to {{ junos_code_upgrade_device_host }} while capturing the
+      {{ junos_code_upgrade_state_label | lower }} state: {{ junos_code_upgrade_state_out | junos_error_text }}
+  when: junos_code_upgrade_state_out | junos_connection_lost
+
+- name: "Normalise the collected state ({{ junos_code_upgrade_state_label }})"
+  ansible.builtin.set_fact:
+    "{{ junos_code_upgrade_state_fact }}": "{{ junos_code_upgrade_state_results | junos_state(junos_code_upgrade_state_commands) }}"
+    "{{ junos_code_upgrade_state_fact }}_raw": "{{ junos_code_upgrade_state_results }}"
+  vars:
+    # One entry per command even when the device answered only partly, so that
+    # the parsers and the session counters always see the full command list.
+    junos_code_upgrade_state_results: >-
+      {{ junos_code_upgrade_state_out.results
+         if junos_code_upgrade_state_out.results | default([]) | length == junos_code_upgrade_state_commands | length
+         else ([{'failed': true, 'msg': junos_code_upgrade_state_out.msg | default('state collection failed')}]
+               * (junos_code_upgrade_state_commands | length)) }}
+
+- name: "Run the baseline commands ({{ junos_code_upgrade_state_label }})"
+  juniper.device.command:
+    commands: "{{ junos_code_upgrade_baseline_commands }}"
+    formats: text
+    timeout: "{{ junos_code_upgrade_state_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_baseline_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: "Stop when the connection to the device was lost (baseline, {{ junos_code_upgrade_state_label }})"
+  ansible.builtin.fail:
+    msg: >-
+      Lost connection to {{ junos_code_upgrade_device_host }} while capturing the
+      {{ junos_code_upgrade_state_label | lower }} baseline: {{ junos_code_upgrade_baseline_out | junos_error_text }}
+  when: junos_code_upgrade_baseline_out | junos_connection_lost
+
+- name: "Write the raw output to the artifacts ({{ junos_code_upgrade_state_label }})"
+  ansible.builtin.copy:
+    content: "{{ junos_code_upgrade_state_text }}{{ junos_code_upgrade_baseline_text }}"
+    dest: "{{ junos_code_upgrade_state_dir }}/commands.txt"
+    mode: "0640"
+  vars:
+    junos_code_upgrade_state_text: >-
+      {{ lookup('ansible.builtin.vars', junos_code_upgrade_state_fact ~ '_raw')
+         | junos_raw_text(junos_code_upgrade_state_commands) }}
+    junos_code_upgrade_baseline_results: >-
+      {{ junos_code_upgrade_baseline_out.results
+         if junos_code_upgrade_baseline_out.results | default([]) | length == junos_code_upgrade_baseline_commands | length
+         else ([{'failed': true, 'msg': junos_code_upgrade_baseline_out.msg | default('baseline collection failed')}]
+               * (junos_code_upgrade_baseline_commands | length)) }}
+    junos_code_upgrade_baseline_text: "{{ junos_code_upgrade_baseline_results | junos_raw_text(junos_code_upgrade_baseline_commands) }}"
+
+- name: "Write the parsed state to the artifacts ({{ junos_code_upgrade_state_label }})"
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.vars', junos_code_upgrade_state_fact) | to_nice_json }}{{ '\n' }}"
+    dest: "{{ junos_code_upgrade_state_dir }}/state.json"
+    mode: "0640"
+
+- name: "Write the configuration to the artifacts ({{ junos_code_upgrade_state_label }})"
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.vars', junos_code_upgrade_state_fact).config }}{{ '\n' }}"
+    dest: "{{ junos_code_upgrade_state_dir }}/config.set"
+    mode: "0640"
+  when: lookup('ansible.builtin.vars', junos_code_upgrade_state_fact).config | default('') | length > 0

@@ -1,0 +1,4 @@
+# Reports, baselines and configuration backups written by the playbooks
+# (see junos_code_upgrade_artifacts_dir in
+# roles/junos_code_upgrade/defaults/main.yml).
+artifacts/

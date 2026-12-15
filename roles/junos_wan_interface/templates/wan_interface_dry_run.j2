@@ -1,0 +1,4 @@
+{% for iface in target_interfaces if (existing_iface_configs | default({})).get(iface, {}).get('has_iface_cfg', false) | bool -%}
+delete interfaces {{ iface }}
+{% endfor -%}
+{% include 'wan_interface.j2' %}

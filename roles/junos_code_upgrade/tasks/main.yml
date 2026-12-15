@@ -1,0 +1,56 @@
+---
+# ============================================================
+# SECTION: Upgrade Flow
+# ------------------------------------------------------------
+# The phases run one after another. A clean early exit (already compliant,
+# dry run, reboot pending, reboot scheduled) sets junos_code_upgrade_stop and
+# the later phases are skipped; a failed task lands in the rescue block, which
+# records the failure and prints the manual recovery steps without ever
+# rebooting. The report is written in both cases. The stop condition sits on
+# each import (not on the block) so that it never reaches the rescue and
+# always sections, which must run after every outcome.
+# ============================================================
+- name: Import the operator input validation
+  ansible.builtin.import_tasks: inputs.yml
+
+- name: Run the upgrade phases
+  block:
+    - name: Import the connectivity and health phase
+      ansible.builtin.import_tasks: precheck.yml
+      when: not junos_code_upgrade_stop
+
+    - name: Import the version validation phase
+      ansible.builtin.import_tasks: version_validate.yml
+      when: not junos_code_upgrade_stop
+
+    - name: Import the image check phase
+      ansible.builtin.import_tasks: image_prep.yml
+      when: not junos_code_upgrade_stop
+
+    - name: Import the free space phase
+      ansible.builtin.import_tasks: space_check.yml
+      when: not junos_code_upgrade_stop
+
+    - name: Import the approval and rollback safety phase
+      ansible.builtin.import_tasks: rollback_safety.yml
+      when: not junos_code_upgrade_stop
+
+    - name: Import the install phase
+      ansible.builtin.import_tasks: software.yml
+      when: not junos_code_upgrade_stop
+
+    - name: Import the reboot recovery phase
+      ansible.builtin.import_tasks: wait_recover.yml
+      when: not junos_code_upgrade_stop
+
+    - name: Import the post-verification phase
+      ansible.builtin.import_tasks: postcheck_diff.yml
+      when: not junos_code_upgrade_stop
+
+  rescue:
+    - name: Import the failure handling
+      ansible.builtin.import_tasks: failure.yml
+
+  always:
+    - name: Import the report
+      ansible.builtin.import_tasks: report.yml

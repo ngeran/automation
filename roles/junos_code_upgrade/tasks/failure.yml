@@ -1,0 +1,45 @@
+---
+# ============================================================
+# SECTION: Rescue - A Task Failed
+# ------------------------------------------------------------
+# Imported by the rescue block in main.yml. It records which step failed
+# and tells the operator how to recover. It never changes the device and
+# never reboots it. Only the message of the failed task is kept: the full
+# result contains the module invocation and with it the password.
+# ============================================================
+- name: "Record the failed step"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_stop: true
+    junos_code_upgrade_outcome: FAILED
+    junos_code_upgrade_failure: "{{ ansible_failed_result.msg | default('no error message') | string | truncate(300, true, '...') }}"
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_failure_check) }}"
+  vars:
+    junos_code_upgrade_failure_check:
+      name: "Playbook step {{ ansible_failed_task.name | default('unknown') }}"
+      result: "FAIL"
+      detail: "{{ ansible_failed_result.msg | default('no error message') | string | truncate(300, true, '...') }}"
+
+- name: "Show the manual recovery after a failed install"
+  ansible.builtin.debug:
+    msg:
+      - "FAILED at '{{ ansible_failed_task.name | default('unknown') }}': {{ junos_code_upgrade_failure }}"
+      - "{{ junos_code_upgrade_device_host }} ran {{ junos_code_upgrade_current_version }} before this run."
+      - "The image {{ junos_code_upgrade_image_path }} is installed; the playbook did not issue a further reboot."
+      - "Roll back from NETCONF or the console when the device is reachable:"
+      - "    request system software rollback"
+      - "    request system reboot"
+      - "The device then runs {{ junos_code_upgrade_current_version }} again. The configuration was not changed;"
+      - "the rescue configuration is `rollback rescue` from the configure mode."
+      - "When the device already runs {{ junos_code_upgrade_target }}, read the report first: the rollback is a choice, not a must."
+      - "When {{ junos_code_upgrade_device_host }} does not answer, check the console or the out-of-band manager."
+  when: junos_code_upgrade_install_started | bool
+
+- name: "Show that the device was left unchanged"
+  ansible.builtin.debug:
+    msg:
+      - "FAILED at '{{ ansible_failed_task.name | default('unknown') }}': {{ junos_code_upgrade_failure }}"
+      - "No software was installed on {{ junos_code_upgrade_device_host }}; it still runs {{ junos_code_upgrade_old_version }}."
+      - "Fix the cause and re-run with the same change number {{ change_number }}."
+  when: not junos_code_upgrade_install_started | bool
+  vars:
+    junos_code_upgrade_old_version: "{{ junos_code_upgrade_current_version | default('an unknown version') }}"

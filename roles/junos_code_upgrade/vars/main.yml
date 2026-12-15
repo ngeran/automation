@@ -1,0 +1,18 @@
+---
+# ============================================================
+# SECTION: Connection Arguments
+# ------------------------------------------------------------
+# Every juniper.device task in this role uses these values. An empty user,
+# password or key becomes `omit`, which makes the collection fall back to
+# ANSIBLE_NET_USERNAME / ANSIBLE_NET_PASSWORD, -u / -k, ssh-agent keys and
+# the inventory variables (ansible_user, ansible_ssh_pass,
+# ansible_ssh_private_key_file).
+# ============================================================
+junos_code_upgrade_device_host: "{{ ansible_host | default(inventory_hostname) }}"
+junos_code_upgrade_device_port: "{{ ansible_port | default(830) }}"
+junos_code_upgrade_device_user: >-
+  {{ junos_username | default('', true) if junos_username | default('', true) else omit }}
+junos_code_upgrade_device_passwd: >-
+  {{ junos_password | default('', true) if junos_password | default('', true) else omit }}
+junos_code_upgrade_device_key: >-
+  {{ junos_ssh_private_key_file | default('', true) if junos_ssh_private_key_file | default('', true) else omit }}

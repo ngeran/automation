@@ -1,0 +1,213 @@
+---
+# ============================================================
+# SECTION: Phase 1 - Connectivity and Health (read-only)
+# ============================================================
+- name: "1. Collect facts from the device"
+  when: not junos_code_upgrade_stop
+  block:
+    - name: "1a. Read the facts over NETCONF"
+      juniper.device.facts:
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+      register: junos_code_upgrade_facts_out
+      no_log: true
+  rescue:
+    - name: "1a2. Record why the device could not be reached"
+      ansible.builtin.set_fact:
+        junos_code_upgrade_connect_error: "{{ ansible_failed_result.msg | default('no error message') | string | truncate(300, true, '...') }}"
+
+- name: "1b. Record the connectivity result"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_facts: "{{ junos_code_upgrade_facts_out.facts | default({}) }}"
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_reach_check) }}"
+  vars:
+    junos_code_upgrade_reach_check:
+      name: "Device reachable over NETCONF"
+      result: "{{ 'FAIL' if junos_code_upgrade_connect_error | default('') else 'PASS' }}"
+      detail: >-
+        {{ junos_code_upgrade_connect_error | default(junos_code_upgrade_facts_out.facts.hostname | default('') ~ ' '
+           ~ junos_code_upgrade_facts_out.facts.model | default('') ~ ', version '
+           ~ junos_code_upgrade_facts_out.facts.version | default('') ~ ', serial '
+           ~ junos_code_upgrade_facts_out.facts.serialnumber | default('')) }}
+
+- name: "1c. Stop when the device is unreachable"
+  ansible.builtin.fail:
+    msg: "Cannot connect to or read facts from {{ junos_code_upgrade_device_host }}: {{ junos_code_upgrade_connect_error }}"
+  when: junos_code_upgrade_connect_error | default('') | length > 0
+
+- name: "1d. Read the device identity and Routing Engine state"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_model: "{{ junos_code_upgrade_facts.model | default('') }}"
+    junos_code_upgrade_hostname: "{{ junos_code_upgrade_facts.hostname | default('') }}"
+    junos_code_upgrade_current_version: "{{ junos_code_upgrade_facts.version | default('') }}"
+    junos_code_upgrade_serial_number: "{{ junos_code_upgrade_facts.serialnumber | default('') }}"
+    junos_code_upgrade_re0: "{{ junos_code_upgrade_facts.RE0 | default({}) or {} }}"
+    junos_code_upgrade_re1: "{{ junos_code_upgrade_facts.RE1 | default({}) or {} }}"
+    junos_code_upgrade_re_count: >-
+      {{ 2 if (junos_code_upgrade_facts.has_2RE | default(false) or junos_code_upgrade_facts.RE1 | default({}))
+         else 1 }}
+    junos_code_upgrade_master_re: >-
+      {{ junos_code_upgrade_facts.master | default(junos_code_upgrade_facts.re_name | default('')) if
+         junos_code_upgrade_facts.master | default(junos_code_upgrade_facts.re_name | default('')) is string
+         else (junos_code_upgrade_facts.master | default([]) | join(', ')) }}
+
+- name: "1e. Read the health of the device"
+  juniper.device.command:
+    commands: "{{ junos_code_upgrade_health_commands }}"
+    formats: text
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_health_out
+  changed_when: false
+  no_log: true
+
+- name: "1f. Index the health output by command"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_health: "{{ dict(junos_code_upgrade_health_commands | zip(junos_code_upgrade_health_out.results)) }}"
+  when: junos_code_upgrade_health_out.results | default([]) | length == junos_code_upgrade_health_commands | length
+
+- name: "1g. Record the Routing Engine status"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_re_check) }}"
+  vars:
+    junos_code_upgrade_re0_status: "{{ junos_code_upgrade_re0.status | default('unknown') }}"
+    junos_code_upgrade_re1_status: "{{ junos_code_upgrade_re1.status | default('absent') }}"
+    junos_code_upgrade_re1_role: "{{ junos_code_upgrade_re1.mastership_state | default('none') }}"
+    junos_code_upgrade_re_backup_ok: "{{ junos_code_upgrade_re1_status == 'OK' and junos_code_upgrade_re1_role | lower == 'backup' }}"
+    junos_code_upgrade_re_check:
+      name: "Routing Engine status"
+      result: >-
+        {{ 'PASS' if (junos_code_upgrade_re0_status == 'OK' and
+                      (junos_code_upgrade_re_count == 1 or junos_code_upgrade_re_backup_ok)) else 'FAIL' }}
+      detail: >-
+        {{ 'RE0 ' ~ junos_code_upgrade_re0_status
+           ~ (', backup RE ' ~ junos_code_upgrade_re1_status ~ ' (' ~ junos_code_upgrade_re1_role ~ ')'
+              if junos_code_upgrade_re_count == 2 else '')
+           ~ ', master ' ~ junos_code_upgrade_master_re }}
+
+- name: "1h. Record the active alarms"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_alarm_check) }}"
+  vars:
+    junos_code_upgrade_alarm_regex: >-
+      (?mi)^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+({{ junos_code_upgrade_alarm_severities | join('|') }})\b.*$
+    junos_code_upgrade_alarm_hits: >-
+      {{ (junos_code_upgrade_health['show chassis alarms'].stdout | default('') ~ '\n' ~
+          junos_code_upgrade_health['show system alarms'].stdout | default('')) | regex_findall(junos_code_upgrade_alarm_regex) }}
+    junos_code_upgrade_alarm_check:
+      name: "Active alarms"
+      result: "{{ 'FAIL' if junos_code_upgrade_alarm_hits else 'PASS' }}"
+      detail: >-
+        {{ junos_code_upgrade_alarm_hits | join(' | ') if junos_code_upgrade_alarm_hits
+           else 'no ' ~ (junos_code_upgrade_alarm_severities | join(', ')) ~ ' alarm active' }}
+
+- name: "1i. Record the core dumps"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_core_check) }}"
+  vars:
+    junos_code_upgrade_core_count: >-
+      {{ junos_code_upgrade_health['show system core-dumps'].stdout | default('')
+         | regex_findall('(?mi)^(?!.*no such file).*\.(?:core|tgz|txt|tar\.gz)(?:\s|$).*$') | length }}
+    junos_code_upgrade_core_check:
+      name: "Core dumps"
+      result: "{{ 'WARN' if junos_code_upgrade_core_count | int > 0 else 'PASS' }}"
+      detail: >-
+        {{ junos_code_upgrade_core_count ~ ' file(s) in /var/crash (see the baseline artifacts)'
+           if junos_code_upgrade_core_count | int > 0 else 'none' }}
+
+- name: "1j. Record the FPC status"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_fpc_check) }}"
+  vars:
+    junos_code_upgrade_fpc: "{{ junos_code_upgrade_health['show chassis fpc'].stdout | default('') | junos_fpc_states }}"
+    junos_code_upgrade_fpc_bad: "{{ junos_code_upgrade_fpc | dict2items | selectattr('value', 'in', ['Offline', 'Failed', 'Down']) | list }}"
+    junos_code_upgrade_fpc_check:
+      name: "FPC status"
+      result: "{{ 'SKIP' if not junos_code_upgrade_fpc else ('FAIL' if junos_code_upgrade_fpc_bad else 'PASS') }}"
+      detail: >-
+        {{ 'no FPC table on this platform' if not junos_code_upgrade_fpc
+           else (junos_code_upgrade_fpc | length ~ ' FPC(s) in slot(s) '
+                 ~ (junos_code_upgrade_fpc | dict2items | map(attribute='key') | join(', '))
+                 ~ (', not Online: ' ~ (junos_code_upgrade_fpc_bad | map(attribute='key') | join(', '))
+                    if junos_code_upgrade_fpc_bad else ', all Online')) }}
+
+- name: "1k. Read the uncommitted configuration changes"
+  when: not junos_code_upgrade_stop
+  block:
+    - name: "1k1. Compare the candidate configuration with the active one"
+      juniper.device.rpc:
+        rpcs: ["get-configuration"]
+        attrs: ["database=candidate compare=rollback rollback=0"]
+        formats: ["text"]
+        timeout: "{{ junos_code_upgrade_command_timeout }}"
+        host: "{{ junos_code_upgrade_device_host }}"
+        port: "{{ junos_code_upgrade_device_port }}"
+        user: "{{ junos_code_upgrade_device_user }}"
+        passwd: "{{ junos_code_upgrade_device_passwd }}"
+        ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+      register: junos_code_upgrade_candidate_out
+      changed_when: false
+      no_log: true
+  rescue:
+    - name: "1k2. Record that the candidate comparison was not possible"
+      ansible.builtin.set_fact:
+        junos_code_upgrade_candidate_error: "{{ ansible_failed_result.msg | default('rpc failed') | string | truncate(300, true, '...') }}"
+
+- name: "1l. Record the uncommitted configuration changes"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_candidate_check) }}"
+  vars:
+    junos_code_upgrade_candidate_diff: "{{ junos_code_upgrade_candidate_out.stdout | default('') | trim }}"
+    junos_code_upgrade_candidate_check:
+      name: "Uncommitted configuration"
+      result: >-
+        {{ 'WARN' if junos_code_upgrade_candidate_error | default('') else
+           ('FAIL' if junos_code_upgrade_candidate_diff else 'PASS') }}
+      detail: >-
+        {{ 'comparison not possible: ' ~ junos_code_upgrade_candidate_error if junos_code_upgrade_candidate_error | default('')
+           else ('commit or discard the pending changes first: ' ~ junos_code_upgrade_candidate_diff | replace('\n', ' | ')
+                 if junos_code_upgrade_candidate_diff else 'candidate and active configuration are identical') }}
+
+- name: "1m. Record the pending commit confirmed"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_commit_check) }}"
+  vars:
+    # The commit history keeps the words "commit confirmed" after the
+    # confirmation, so only the newest revision is examined and a hit is a
+    # warning: the operator confirms at the approval prompt that no
+    # confirmation window is open.
+    junos_code_upgrade_commit_confirmed: >-
+      {{ junos_code_upgrade_health['show system commit'].stdout | default('')
+         | regex_findall('(?m)^\\s*#?\\s*0\\s+\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+\\S+\\s+by\\s+\\S+.*commit confirmed') | length > 0 }}
+    junos_code_upgrade_commit_check:
+      name: "Pending commit confirmed"
+      result: "{{ 'WARN' if junos_code_upgrade_commit_confirmed else 'PASS' }}"
+      detail: >-
+        {{ 'the newest commit was a commit confirmed; make sure its confirmation window is closed'
+           if junos_code_upgrade_commit_confirmed else 'none in the newest commit' }}
+
+- name: "1n. Record the uptime and the redundancy state"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_boot_time: "{{ junos_code_upgrade_health['show system uptime'].stdout | default('') | junos_boot_time }}"
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_info_checks) }}"
+  vars:
+    junos_code_upgrade_replication: >-
+      {{ junos_code_upgrade_health['show task replication'].stdout | default('') | trim }}
+    junos_code_upgrade_info_checks:
+      - name: "Uptime"
+        result: "INFO"
+        detail: "booted {{ junos_code_upgrade_health['show system uptime'].stdout | default('') | junos_boot_time }}"
+      - name: "Redundancy state"
+        result: "INFO"
+        detail: >-
+          {{ junos_code_upgrade_re_count ~ ' Routing Engine(s), master ' ~ junos_code_upgrade_master_re
+             ~ ('; ' ~ (junos_code_upgrade_replication | replace('\n', ' | ') | truncate(240, true, '...'))
+                if junos_code_upgrade_replication else '') }}

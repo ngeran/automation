@@ -1,0 +1,200 @@
+---
+# ============================================================
+# SECTION: Phase 3 - Wait for the Reboot and the Recovery
+# ------------------------------------------------------------
+# The device must be seen going DOWN first, so that the pre-reboot state is
+# never mistaken for the recovered one. Then the NETCONF port is polled every
+# junos_code_upgrade_poll_interval seconds until junos_code_upgrade_max_wait
+# minutes have passed (0 means a week, the AWX job timeout is then the safety
+# net), then the new version must answer over NETCONF, then the control plane
+# gets junos_code_upgrade_settle_time seconds to converge.
+# ============================================================
+- name: "9a. Note when the reboot wait started"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_reboot_started: "{{ now().timestamp | int }}"
+    junos_code_upgrade_wait_retries: >-
+      {{ ((junos_code_upgrade_wait_minutes | int * 60) + junos_code_upgrade_poll_interval | int - 1)
+         // (junos_code_upgrade_poll_interval | int if junos_code_upgrade_poll_interval | int > 0 else 1) }}
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_wait_minutes: >-
+      {{ junos_code_upgrade_max_wait_minutes | int if junos_code_upgrade_max_wait_minutes | int > 0 else 10080 }}
+
+- name: "9b. Wait for the device to go down"
+  ansible.builtin.wait_for:
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    state: stopped
+    timeout: "{{ junos_code_upgrade_down_timeout }}"
+  register: junos_code_upgrade_down_out
+  failed_when: false
+  when: not junos_code_upgrade_stop
+
+- name: "9c. Probe the device when it never went down"
+  juniper.device.command:
+    commands: ["show version"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_probe_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_down_out.state | default('') != 'stopped'
+
+- name: "9d. Stop when the device did not reboot"
+  ansible.builtin.fail:
+    msg: >-
+      {{ junos_code_upgrade_device_host }} still runs {{ junos_code_upgrade_probe_version }}: the reboot was requested
+      but the device did not go down within {{ junos_code_upgrade_down_timeout }} seconds. A reboot is refused while
+      a commit confirmed is pending or another administrator holds the device; check the console. The image
+      {{ junos_code_upgrade_image_path }} is installed: reboot manually to activate {{ junos_code_upgrade_target }},
+      or go back with `request system software rollback` and a reboot.
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_down_out.state | default('') != 'stopped'
+    - not (junos_code_upgrade_probe_out | default({}) | junos_connection_lost)
+    - junos_code_upgrade_probe_out.stdout | default('') is not search(junos_code_upgrade_target_regex)
+  vars:
+    junos_code_upgrade_probe_version: >-
+      {{ junos_code_upgrade_probe_out.stdout | default('') | regex_findall('Junos:\s*(\S+)') | first | default('unknown') }}
+    junos_code_upgrade_target_regex: "{{ 'Junos:\\s*' ~ (junos_code_upgrade_target | regex_escape) ~ '(\\s|$)' }}"
+
+- name: "9e1. Poll the NETCONF port until the device answers (up to {{ junos_code_upgrade_wait_minutes_text }})"
+  ansible.builtin.wait_for:
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    state: started
+    timeout: "{{ junos_code_upgrade_poll_interval }}"
+  register: junos_code_upgrade_port_out
+  until: junos_code_upgrade_port_out.state | default('') == 'started'
+  retries: "{{ junos_code_upgrade_wait_retries | int }}"
+  delay: 0
+  failed_when: false
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_wait_minutes_text: >-
+      {{ junos_code_upgrade_max_wait_minutes ~ ' minutes' if junos_code_upgrade_max_wait_minutes | int > 0
+         else 'no limit (0: a week, the job timeout is the safety net)' }}
+
+- name: "9e2. Stop when the device did not come back in time"
+  ansible.builtin.fail:
+    msg: >-
+      {{ junos_code_upgrade_device_host }} did not open port {{ junos_code_upgrade_device_port }} within
+      {{ junos_code_upgrade_waited }} (ceiling {{ junos_code_upgrade_wait_minutes_text }}):
+      {{ junos_code_upgrade_port_out.msg | default('') }}. Check the console or the out-of-band manager; the device
+      may be stuck in the loader. From the console, go back with `request system software rollback` and
+      `request system reboot`.
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_port_out.state | default('') != 'started'
+  vars:
+    junos_code_upgrade_waited: "{{ (now().timestamp | int - junos_code_upgrade_reboot_started | int) | junos_duration }}"
+    junos_code_upgrade_wait_minutes_text: >-
+      {{ junos_code_upgrade_max_wait_minutes ~ ' minutes' if junos_code_upgrade_max_wait_minutes | int > 0
+         else 'no limit (0: a week, the job timeout is the safety net)' }}
+
+- name: "9f. Wait for the new version over NETCONF"
+  juniper.device.command:
+    commands: ["show version"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_version_out
+  until: junos_code_upgrade_version_out.stdout | default('') is search(junos_code_upgrade_target_regex)
+  retries: "{{ junos_code_upgrade_wait_retries | int }}"
+  delay: "{{ junos_code_upgrade_poll_interval }}"
+  failed_when: false
+  changed_when: false
+  no_log: true
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_target_regex: "{{ 'Junos:\\s*' ~ (junos_code_upgrade_target | regex_escape) ~ '(\\s|$)' }}"
+
+- name: "9g. Stop when the device runs another version"
+  ansible.builtin.fail:
+    msg: >-
+      {{ junos_code_upgrade_device_host }} is back but runs {{ junos_code_upgrade_running_version }} instead of
+      {{ junos_code_upgrade_target }} after {{ junos_code_upgrade_waited }}: {{ junos_code_upgrade_version_out | junos_error_text }}
+      Check `show system storage` and the install log on the console. Go back with `request system software rollback`
+      and `request system reboot`.
+  when:
+    - not junos_code_upgrade_stop
+    - junos_code_upgrade_running_version != junos_code_upgrade_target
+  vars:
+    junos_code_upgrade_running_version: >-
+      {{ junos_code_upgrade_version_out.stdout | default('') | regex_findall('Junos:\s*(\S+)') | first | default('unknown') }}
+    junos_code_upgrade_waited: "{{ (now().timestamp | int - junos_code_upgrade_reboot_started | int) | junos_duration }}"
+
+- name: "9h. Record the reboot recovery"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_reboot_wait: "{{ junos_code_upgrade_waited_seconds }}"
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_recovery_check) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_waited_seconds: "{{ now().timestamp | int - junos_code_upgrade_reboot_started | int }}"
+    junos_code_upgrade_recovery_check:
+      name: "Reboot recovery"
+      result: "PASS"
+      detail: >-
+        {{ junos_code_upgrade_device_host }} answers NETCONF on {{ junos_code_upgrade_target }} after
+        {{ junos_code_upgrade_waited_seconds | junos_duration }} (ceiling {{ junos_code_upgrade_wait_minutes_text }})
+    junos_code_upgrade_wait_minutes_text: >-
+      {{ junos_code_upgrade_max_wait_minutes ~ ' minutes' if junos_code_upgrade_max_wait_minutes | int > 0 else 'no limit (0)' }}
+
+- name: "9i. Read the uptime after the reboot"
+  juniper.device.command:
+    commands: ["show system uptime"]
+    formats: text
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+  register: junos_code_upgrade_uptime_out
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when: not junos_code_upgrade_stop
+
+- name: "9j. Record the reboot confirmation"
+  ansible.builtin.set_fact:
+    junos_code_upgrade_checks: "{{ junos_code_upgrade_checks | junos_record(junos_code_upgrade_boot_check) }}"
+  when: not junos_code_upgrade_stop
+  vars:
+    junos_code_upgrade_boot_time_after: "{{ junos_code_upgrade_uptime_out.stdout | default('') | junos_boot_time }}"
+    junos_code_upgrade_boot_check:
+      name: "Device rebooted"
+      result: "{{ 'PASS' if junos_code_upgrade_boot_time_after and junos_code_upgrade_boot_time_after != junos_code_upgrade_boot_time else 'WARN' }}"
+      detail: >-
+        {{ 'booted ' ~ junos_code_upgrade_boot_time_after ~ ' (before the upgrade: ' ~ junos_code_upgrade_boot_time ~ ')'
+           if junos_code_upgrade_boot_time_after else 'the uptime could not be read: '
+                ~ (junos_code_upgrade_uptime_out.msg | default('') | string | truncate(160, true, '...')) }}
+
+- name: "9k. Let the control plane settle"
+  ansible.builtin.wait_for:
+    timeout: "{{ junos_code_upgrade_settle_time }}"
+  when: not junos_code_upgrade_stop
+
+- name: "9l. Read the facts after the reboot"
+  juniper.device.facts:
+    host: "{{ junos_code_upgrade_device_host }}"
+    port: "{{ junos_code_upgrade_device_port }}"
+    user: "{{ junos_code_upgrade_device_user }}"
+    passwd: "{{ junos_code_upgrade_device_passwd }}"
+    ssh_private_key_file: "{{ junos_code_upgrade_device_key }}"
+    timeout: "{{ junos_code_upgrade_command_timeout }}"
+  register: junos_code_upgrade_facts_after
+  no_log: true
+  when: not junos_code_upgrade_stop

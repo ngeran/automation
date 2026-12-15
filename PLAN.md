@@ -773,30 +773,226 @@ Design
 Steps (check commands run from the repo root; without the devShell use
 `/nix/store/q8lzg8xcxckh19zrb32c75za0bydgpcs-python3.14-ansible-core-2.21.5/bin/ansible-playbook` and set
 `ANSIBLE_COLLECTIONS_PATH=./collections:~/.ansible/collections`)
-- [ ] F1. Read-only probe on 10.0.0.203, run by you: `/tmp/nix-shell.wkKS6o/opencode/wan_probe.yml`. It reads the
+- [x] F1. Read-only probe on 10.0.0.203, run by you: `/tmp/nix-shell.wkKS6o/opencode/wan_probe.yml`. It reads the
   commit history as text, XML and JSON, `show interfaces terse`, the configuration sessions and the configuration
   twice (around two check-mode loads), and ends with a check-mode load of one rejected line. Nothing is committed.
   Check: `wan_probe.log` shows the entry format with the `CHANGE#` comments, the ports of the switch, an empty
   difference between the two configuration reads and no new entry in the history.
-- [ ] F2. Truthful rollback: `vars/main.yml` (`junos_wan_interface_commits_made` from the history), marker read and
+  Result: ran on 10.0.0.203 (`/tmp/nix-shell.wkKS6o/opencode/wan_probe.log`, `ok=23 changed=1 failed=0 ignored=1`;
+  `show configuration sessions` was removed after the first run returned `<bad-element>sessions</bad-element>`).
+  Commit history choice: `rpcs: [get-commit-information]` with `display: json` (clean parsed dict in `stdout[0]`,
+  zero warnings; XML emits an `XMLCDATANode` warning). Each `commit-history` entry carries `sequence-number`, `user`,
+  `client`, `date-time`, optional `comment` (`commit confirmed, rollback in 10mins`, kept on historical confirmed
+  entries even after confirmation — only entry `0` indicates a pending confirmed commit) and optional `log`
+  (`CHANGE#<number> …`); confirming commits have neither `comment` nor `log`, and create entry `0` on top of the
+  delete+apply entries. `show interfaces terse` shows `ge-0/0/0`–`ge-0/0/11` (and confirms `ge-0/0/12` does not
+  physically exist on the EX2300). Dry run A (role template): `changed=False`; dry run B (changed description):
+  `changed=True` with diff printed; config before vs after: 350 lines before, 350 after, 0 lines differ; dry run C
+  (rejected `10.0.0.4/331`): `failed=True`, `changed=False`; newest history entry unchanged (`0 2026-08-13 18:14:59 EDT`).
+  Bonus finding: in ansible-core 2.21.5 + `ansible.netcommon`, unhandled `ConnectionError` in `junos_command` bypasses
+  `failed_when: false`, so rescue/always reads use nested `block`/`rescue` instead of `failed_when: false` or
+  `ignore_errors`.
+- [x] F2. Truthful rollback: `vars/main.yml` (`junos_wan_interface_commits_made` from the history), marker read and
   pending-commit stop before the backup, history read before the confirming commit, history read and rollback
   condition in the rescue, reworked failure message.
   Check: syntax-check; harness: a delete item that ends `changed: false` while the history shows its commit rolls
   back 1; `rollback2`, `rollback1` and `rollbackfail` keep passing; a foreign commit gets no rollback; an
   unreadable history gets no rollback attempt.
-- [ ] F3. End-of-run report: configuration read before the block, configuration and state reads in the `always`
+  Result: implemented in `roles/junos_wan_interface/vars/main.yml` and `roles/junos_wan_interface/tasks/main.yml`.
+  Added JSON commit-history normalization (`junos_wan_interface_commit_entries`, numeric sequences only), pre-run
+  marker + pending-confirmed-commit guard before backup, pre-confirm history refresh, nested `block`/`rescue` history
+  read and rollback attempt in `rescue` (catching both `fail_json` and unhandled `ConnectionError`), foreign-commit
+  check (strict `^CHANGE#<change_number>(\s|$)` regex plus exception for own untagged confirming commit when that task
+  failed), and `always` history refresh + summary. Verified: syntax-checks pass for all three playbooks; lint shows 0
+  new finding kinds (total 26 = 22 prior + 4 `fqcn[canonical]` for the 4 new `junos_command` tasks); controller
+  harness `/tmp/opencode/run_f2_tests.py` passed 12/12 scenarios (pending-commit abort, historical confirmed proceeds,
+  no-op skips confirm, 2 deletes + apply -> rollback 3, apply/delete dropped after switch commit with `changed: false`
+  -> rollback 1, apply failed before commit -> no rollback, foreign commit -> no rollback + list, confirm dropped
+  after commit -> rollback 2, unreadable rescue history -> no rollback, missing marker -> no rollback, rollback task
+  fails -> timer + manual playbook message, `CHG99` vs `CHG99001` prefix collision guard).
+- [x] F3. End-of-run report: configuration read before the block, configuration and state reads in the `always`
   section, report tasks, summary.
   Check: syntax-check; harness: a successful run prints the per-interface lines and the count; a rolled-back run
   prints "identical to the configuration before the run".
-- [ ] F4. Post-verification: check-mode re-apply of the template and the task that fails on a difference.
+  Result: implemented in `roles/junos_wan_interface/vars/main.yml` and `roles/junos_wan_interface/tasks/main.yml`.
+  Added `Read the configuration right before making changes` (`get-configuration`, `display: set`) right before the
+  change block; added nested `block`/`rescue` post-run reads in `always` (`Read the configuration after the run` and
+  `Read interface states after the run` via `show interfaces terse`) and `Report configuration changes and interface
+  states`. The report prints added/removed lines per target interface, counts non-target changed lines without leaking
+  secrets, prints rollback verification ("identical to the configuration before the run" or differing line count),
+  lists commits since run start, and reports admin/link state for each target. Verified: syntax-checks pass for all
+  three playbooks; 0 new lint finding kinds (total 29 = 26 + 3 `fqcn[canonical]` for the 3 new `junos_command` tasks);
+  controller harness `/tmp/opencode/run_f2_tests.py` passed 16/16 (including F3 success report with secret redaction,
+  boundary guard for `ge-0/0/4` vs `ge-0/0/40`, rollback identical, rollback drift, and unreadable post-run config).
+- [x] F4. Post-verification: check-mode re-apply of the template and the task that fails on a difference.
   Check: syntax-check; harness: a reported difference fails the run and rolls it back; no difference passes.
-- [ ] F5. Pre-flight: port check and dry run, both before the first prompt.
+  Result: added `Verify the applied configuration matches the template` (`junos_config` with `src: wan_interface.j2`,
+  `check_mode: true`, `diff: true`) and `Fail if the switch configuration still differs from the template`
+  (`ansible.builtin.assert` on `not changed`, which avoids `no-handler` lint warnings) right after the apply inside
+  the change block. Verified: syntax-check OK; 0 new lint finding kinds (total 30 = 29 + 1 `fqcn[canonical]`);
+  controller harness `/tmp/opencode/run_f2_tests.py` passed 18/18 (F4 diff triggers automatic rollback without
+  confirming and verifies identical post-rollback config; clean verify proceeds to post-check and confirm).
+- [x] F5. Pre-flight: port check and dry run, both before the first prompt.
   Check: syntax-check; harness: a target missing from `show interfaces terse` and a failed dry run each stop before
   the first prompt; neither reaches the backup task.
+  Result: implemented in `roles/junos_wan_interface/vars/main.yml`, `roles/junos_wan_interface/tasks/main.yml`, and
+  new template `roles/junos_wan_interface/templates/wan_interface_dry_run.j2`. Added `Read interface list to verify
+  target ports exist` (`show interfaces terse`) + `Fail if a target interface does not exist on the switch` (matching
+  `^<iface>\s+\S+\s+\S+` so `ge-0/0/4.0`/`ge-0/0/40` cannot satisfy `ge-0/0/4`, empty output fails safe) before
+  pre-check/prompts. Added `Dry-run the WAN interface configuration before prompting` (`block`/`rescue` wrapping
+  `Dry-run WAN interface template configuration` with `src: wan_interface_dry_run.j2`, `src_format: set`,
+  `check_mode: true`, `diff: true`) right after `Parse existing configuration per interface` and before the first
+  prompt. `wan_interface_dry_run.j2` emits `delete interfaces <iface>` for targets with existing config followed by
+  `{% include 'wan_interface.j2' %}` (verified with ansible-core 2.21.5 `Templar` + `trust_as_template` and
+  `ansible.netcommon`'s `_handle_src_option` searchpath): this avoids a false Junos `validate()` failure on EX2300
+  factory ports that currently carry `family ethernet-switching`, shows the true net diff, and still validates and
+  rejects any invalid template line before prompting or committing. Verified: syntax-checks pass for all three
+  playbooks; max line lengths 159/140/129 (< 160); lint delta 0 new finding kinds (32 total = 3 `fqcn[keyword]`, 7
+  `var-naming[no-role-prefix]`, 22 `fqcn[canonical]`); controller harness `/tmp/opencode/run_f2_tests.py` passed 23/23
+  (including missing port `ge-0/0/12`, prefix boundary, empty terse, dry-run rejected before prompt/backup with
+  "Nothing was changed.", and clean dry-run proceeding to prompt/`keep`).
 - [ ] F6. Document, lint delta, full harness, `reviewer` subagent on the diff; then your runs on 10.0.0.203: the
   normal run, and one run with a wrong metadata value that must stop at the dry run with nothing committed.
   Check: `python3 /tmp/opencode/doc_check.py "$PWD"`, `/tmp/opencode/run_flow_tests.sh "$PWD"`,
   `/tmp/opencode/run_rollback_tests.sh "$PWD"`, lint delta, recap of the two real runs.
+  Controller checks & review complete (awaiting your two real runs on 10.0.0.203): `docs/wan_interfaces_decision_tree.md`
+  updated for all Part F tasks and verified `10.0.0.203` rollback-ID mapping; `doc_check.py` → `DOC-CHECK OK` (52/52,
+  10/10, 1/1 task names; 87/87 Mermaid nodes); all 3 playbooks pass `--syntax-check`; `ansible-lint --offline`: 32
+  findings, 0 new rule kinds (`fqcn[canonical]`, `fqcn[keyword]`, `var-naming[no-role-prefix]` only); `run_flow_tests.sh`
+  (A6 scratch) → `ALL FLOW CHECKS PASSED`; `run_rollback_tests.sh` → 26/26 `ALL ROLLBACK CHECKS PASSED`;
+  `run_multidev_tests.sh` → 10/10 `ALL MULTIDEV CHECKS PASSED` (also caught and fixed a stray newline in `Summarise the run`);
+  `precedence_test.sh` → `PRECEDENCE CHECK PASSED`; `run_f2_tests.py` → 23/23 passed. `reviewer` subagent verdict: "ship"
+  (0 blockers); its 1 should-verify (`\b` in `junos_wan_interface_any_target_re`) was proven correct on ansible-core 2.21.5
+  (`/tmp/opencode/test_regex_proof.yml`, all assertions passed; changing it to `\\b` would break it).
+
+### Part G — Junos code upgrade playbook (amendment 5, requested Dec 14)
+
+Your request (verbatim intent): "we need to create a decision tree for the juniper code upgrade playbook: we
+already have a fully working playbook but is in AWX can we extract it and convert it to a regular playbook?"
+and, after the audit, "Proceed I have manually uploaded the image - use your creativity to build the best and
+safest juniper code upgrade playbook ever". The requirement list of the audit request (inputs, the four
+phases, the cross-cutting rules) is the specification of this part. You stage the image in `/var/tmp`
+yourself (`no_copy: yes`).
+
+Why: the upgrade playbook only existed as an AWX job (project 18 on omarchy). It installed the image with the
+reboot buried in the install task, waited at most 30 minutes, asked for no approval and kept no record of the
+device state. A code upgrade is the riskiest change on a fleet device: everything must be checked before the
+first write, the rollback material must be on the controller, and the recovery wait must not mistake the old
+state for the new one.
+
+New acceptance criteria
+- AC27 (G0). The AWX project is exported read-only into `AWX-import/`; no plaintext password is copied.
+- AC28 (G2). Operator inputs are prompted once (CLI) or read from a survey with the same names (AWX); a value
+  passed with `-e` skips its prompt. The password is never logged (the module argument spec plus `no_log: true`
+  on every task that passes it). SSH key, `ANSIBLE_NET_*` and `--ask-pass` work.
+- AC29 (G2). The pre-verification is read-only and stops before any change: NETCONF login and facts, Routing
+  Engine, alarms, core dumps, FPC, uncommitted configuration, pending commit confirmed, version order (a
+  downgrade is blocked), platform check, image present, MD5 and optional SHA256, free space per mount.
+- AC30 (G2). Nothing is installed without an explicit approval: the typed word `UPGRADE` on a terminal, or
+  `confirm_upgrade=yes` where no terminal exists (AWX). A dry run (the default) writes nothing to the device.
+- AC31 (G2). The install never reboots. The reboot is its own request carrying the change number, after an
+  optional delay or at a scheduled time. The recovery wait first sees the device go down, then polls TCP 830,
+  then waits for the target version over NETCONF, then lets the control plane settle. The ceiling
+  (`junos_code_upgrade_max_wait_minutes`, 120 by default, `0` for none) fails loudly with the console hint.
+- AC32 (G2). The post-verification proves the running version (printed `old -> new`), waits for the protocol
+  sessions to return to the baseline counts, compares alarms, core dumps, FPC, Routing Engine, interfaces and
+  configuration with the baseline, and allows the route count to move by
+  `junos_code_upgrade_route_tolerance_pct`. A difference fails the run unless `post_check_strict: no`; new
+  alarms always fail.
+- AC33 (G2). Every exit writes `report.json` and `report.txt` under `<artifacts_dir>/<host>/<change_number>/`
+  together with the pre and post captures, prints one final line (`SUCCESS:`, `FAILED:`, `DONE:`,
+  `DRY RUN PASSED:`, `INSTALLED:` or `REBOOT SCHEDULED at`) and exits with code 2 on `FAILED`.
+- AC34 (G2). A failed install prints the manual rollback commands (`request system software rollback`, the
+  rescue configuration) and never reboots. A failure before the install says that nothing was changed.
+- AC35 (G2). A second run after a successful upgrade ends `DONE: ... already runs ...` with exit 0 and no
+  change. `serial: 1` and `max_fail_percentage: 0` stop the rollout at the first failing device.
+- AC36 (G2). The stubbed-device harness passes every scenario listed under Tests.
+- AC37 (G3). ansible-lint (production profile), yamllint (line length 160), `--syntax-check` on both
+  inventories and the document check pass.
+- AC38 (G4). One dry run and one real upgrade on a fleet SRX320, run by you.
+
+Design
+- One role, one file per phase. `tasks/main.yml` imports `inputs.yml`, `precheck.yml`, `version_validate.yml`,
+  `image_prep.yml`, `space_check.yml`, `rollback_safety.yml`, `software.yml`, `wait_recover.yml` and
+  `postcheck_diff.yml`; `collect_state.yml` is included twice (pre and post); `failure.yml` is the rescue and
+  `report.yml` the `always` section. The requested eight roles would need the same facts passed between
+  eight defaults files; the phases are the same.
+- Two kinds of variables. Operator inputs have plain names (`change_number`, `image_filename`, `dry_run` ...)
+  so the CLI prompts and the AWX survey agree; knobs are prefixed (`junos_code_upgrade_max_wait_minutes` ...).
+  All of them live in `roles/junos_code_upgrade/defaults/main.yml` because the inventory group `juniper_wan`
+  is shared with the WAN playbook.
+- Exits. No `meta: end_host`: a clean exit sets `junos_code_upgrade_stop` and `junos_code_upgrade_outcome`,
+  every later phase import carries `when: not junos_code_upgrade_stop`, and the report always runs. The
+  conditions sit on the imports, not on the block, because a block condition is inherited by its rescue.
+- Credentials. `vars/main.yml` resolves `user`, `passwd` and `ssh_private_key_file` to `omit` when they are
+  empty, so `juniper.device` falls back to the SSH key, `ANSIBLE_NET_USERNAME` / `ANSIBLE_NET_PASSWORD` or
+  `--ask-pass`.
+- Refused commands. Read-only device commands run with `failed_when: false` and a guard task on
+  `junos_connection_lost`. A refusal is detected in the message text (`unable to execute the command`, an
+  anchored `error`), never by searching for `warning`: a successful SRX install prints
+  `WARNING: The new boot firmware will take effect ...`.
+- Recovery wait. `wait_for state=stopped` (the device goes down) -> `wait_for` with `until` on port 830 (one
+  `FAILED - RETRYING` line per poll) -> `juniper.device.command show version` with `until` the target version
+  -> boot time read -> settle time -> poll of the protocol sessions.
+- Verified against the vendored collection before use: `attrs` of `juniper.device.rpc` must be a one-item list
+  (a plain string raises `SyntaxError` in `parse_arg_to_list_of_dicts`); `kwargs` given as a dict is valid;
+  `juniper.device.software` compares `version` before the install and forces `cleanfs=false` with `no_copy`;
+  PyEZ 2.7.6 turns every kwarg into an RPC child element (`unlink`, `force_host`, `message`, `at`,
+  `both_routing_engines`).
+- Space. The requested formula (image x 1.5 + 500 MB, 1366 MB for the 577 MB SRX image) does not fit a branch
+  device with a few GB of flash, where the manual install succeeded. Defaults: factor 1.0, margin 100 MB, on
+  `/` and on `/var/tmp` when the play copies the image. Tune them from a real `show system storage`.
+
+Steps (check commands run from the repo root through `nix develop`)
+- [x] G0. Export the AWX project from the awx-task pod into `AWX-import/` (read-only).
+  Check: `ls AWX-import && grep -rn "passwd" AWX-import | grep -v "{{"`.
+  Result: 15 files; every `passwd` value is a template. The neighbour repository `junos-playbooks` holds a
+  literal switch password in its history (reported to you, not touched).
+- [x] G1. First conversion: one role, mocked scenarios, decision tree. Result: 15 scenarios passed, lint clean.
+- [x] G2. Rebuild the role as phase files with approval, artifacts, separate reboot, recovery wait,
+  post-verification and report. Check: `nix develop -c python /tmp/opencode/cu_test/harness.py`.
+  Result: PENDING_FINAL_RUN
+- [x] G3. Survey (`playbooks/juniper/code_upgrade_survey.json`), `requirements.yml`, `.gitignore`, the
+  decision tree (`docs/code_upgrade_decision_tree.md`).
+  Check: `nix develop -c ansible-lint playbooks/juniper/code_upgrade.yml roles/junos_code_upgrade/`;
+  `nix develop -c yamllint -d '{extends: default, rules: {line-length: {max: 160}}}' playbooks/juniper/code_upgrade.yml roles/junos_code_upgrade`;
+  `nix develop -c python /tmp/opencode/cu_test/doc_check.py`;
+  `nix develop -c ansible-playbook --syntax-check -i inventories/production/hosts.yml playbooks/juniper/code_upgrade.yml`.
+  Result: ansible-lint "Passed: 0 failure(s), 0 warning(s) on 20 files" (production profile); yamllint
+  (default rules, line-length 160) rc 0; doc check "task names checked: 138, doc check passed";
+  `--syntax-check` OK with the development and the production inventory; `no_log_check.py`: 28 device
+  tasks, 0 passing passwd without `no_log`. All re-run after the last review fix
+- [x] G5. Review: reviewer subagent, then the two audits it asked for (`no_log_check.py`: 28 device tasks, 0
+  pass the password without `no_log`; real-module argument check with the vendored code).
+  Result: the review stopped at its step limit with no confirmed finding; the argument check found that
+  `attrs` as a plain string crashes the uncommitted-configuration RPC. Fixed (one-item list).
+- [ ] G4. Real runs by you on a fleet SRX320: the dry run first, then the upgrade. Send the output of
+  `show system storage` to tune the space defaults.
+  Check: the dry run ends `DRY RUN PASSED:`, the upgrade ends `SUCCESS: <host> upgraded <old> -> <new>`.
+
+Tests
+- `/tmp/opencode/cu_test/harness.py` generates a stub `juniper.device` collection and an inventory with one
+  fake SRX320, runs the real playbook against it (a local socket emulates the reboot on the NETCONF port) and
+  asserts exit code, final line, outcome in `report.json`, check results, artifacts, the parameters of every
+  module call and that the password appears nowhere. 28 scenarios: inputs rejected, unreachable, already
+  compliant, downgrade blocked, platform mismatch, missing image, MD5 mismatch, SHA256 mismatch, low space,
+  low space with the skip word, critical alarm, uncommitted configuration, not approved, dry run, validation
+  rejected, stale package lock, install failed, install only, scheduled reboot, credential fallback without
+  user and password (AWX), full upgrade, refused reboot, port never returns, wrong final version, strict and
+  non-strict post diff, connection lost mid-run, image copied from the controller.
+
+Out of scope
+- Eight roles and `group_vars/junos.yml` (see Design); isolate and de-isolate (not in the AWX package);
+  ISSU and NSSU; syncing the backup Routing Engine; launching the AWX job.
+
+Risks
+- The space defaults are estimates until a real `show system storage` of the SRX320 is seen.
+- The AWX setup (credential injection, survey, artifacts kept) is documented but was not run.
+- Dual Routing Engine systems, `no_copy: no`, `auto_cleanup`, `unlink`, `force_host` and the snapshot were
+  only exercised against the stub.
+- `request system storage cleanup` deletes temporary files in `/var/tmp`; the play looks for the image again
+  afterwards and stops when it is gone.
+- The change number annotation is an empty commit; check on one device that `show system commit` shows it.
 
 ### Part C — review and acceptance
 

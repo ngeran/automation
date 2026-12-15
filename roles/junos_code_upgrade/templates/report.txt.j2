@@ -1,0 +1,31 @@
+{% set report = junos_code_upgrade_report %}
+Junos code upgrade report
+=========================
+Change            : {{ report.change_number }}
+Operator          : {{ report.operator }}
+Device            : {{ report.host }} ({{ report.device_hostname }} {{ report.model }}, serial {{ report.serial_number }})
+Routing Engines   : {{ report.routing_engines }}
+Image             : {{ report.image }} (MD5 {{ report.expected_md5 }})
+Version           : {{ report.old_version }} -> {{ report.new_version }} (target {{ report.target_version }})
+Outcome           : {{ report.outcome }}
+Started           : {{ report.started }}
+Ended             : {{ report.ended }}
+Duration          : {{ report.duration }}
+Reboot wait       : {{ report.reboot_wait }}
+
+Options
+-------
+dry_run={{ report.options.dry_run }} reboot={{ report.options.reboot }} reboot_delay={{ report.options.reboot_delay }}
+reboot_at='{{ report.options.reboot_at }}' validate={{ report.options.validate }} no_copy={{ report.options.no_copy }}
+save_rescue={{ report.options.save_rescue }} strict_post_check={{ report.options.strict_post_check }}
+auto_cleanup={{ report.options.auto_cleanup }} force_host={{ report.options.force_host }} unlink={{ report.options.unlink }}
+
+Checks
+------
+{{ report.checks | junos_checks_table }}
+
+Artifacts
+---------
+{{ report.artifacts }}/pre/   commands.txt, state.json, config.set (before the upgrade)
+{{ report.artifacts }}/post/  commands.txt, state.json, config.set, state_diff.txt (after the reboot)
+{{ report.artifacts }}/report.json
